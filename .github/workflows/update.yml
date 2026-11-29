@@ -28,6 +28,11 @@ jobs:
       pages: read # look up the site's URL (see "Decide what the fallback does")
     outputs:
       skip: ${{ steps.today.outputs.action == 'skip' }}
+      # For the update-alert job below; set even when this job fails.
+      action: ${{ steps.today.outputs.action }}
+      fetch: ${{ steps.fetch.outcome }}
+      commit: ${{ steps.commit.outcome }}
+      error: ${{ steps.fetch_error.outputs.error }}
     steps:
       - uses: actions/checkout@v7
 
@@ -98,11 +103,23 @@ jobs:
             echo "Committed data: \`$(git rev-parse --short HEAD)\`."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The output also goes to a file, so that a refused or failed fetch's
+      # error can be quoted in the update-alert job's issue.
       - name: Fetch fund returns from TEFAS
+        id: fetch
         if: github.event_name == 'workflow_dispatch' || steps.today.outputs.action == 'fetch'
-        run: python3 scripts/fetch_funds.py site/data/funds.json
+        run: |
+          set -o pipefail
+          python3 -u scripts/fetch_funds.py site/data/funds.json 2>&1 \
+            | tee "$RUNNER_TEMP/fetch.log"
+
+      - name: Keep the fetch error for the alert
+        id: fetch_error
+        if: failure() && steps.fetch.outcome == 'failure'
+        run: python3 scripts/update_alert.py error "$RUNNER_TEMP/fetch.log" >> "$GITHUB_OUTPUT"
 
       - name: Commit updated data
+        id: commit
         if: github.event_name == 'workflow_dispatch' || steps.today.outputs.action == 'fetch'
         run: |
           git config user.name "github-actions[bot]"
@@ -242,8 +259,75 @@ jobs:
           gh issue comment "${{ steps.check.outputs.issue }}" --body-file "$RUNNER_TEMP/message.md"
           gh issue close "${{ steps.check.outputs.issue }}"
 
-  # On pushes to main (code changes), run the unit and page tests from
-  # test.yml before deploying. Data runs (schedule, workflow_dispatch) skip
+  # On data runs, tell the owner when a day ends without new data: when the
+  # fallback's fetch fails too (usually fetch_funds.py refusing the TEFAS
+  # data), open an issue labelled update-failed that quotes the error, and
+  # close it once a run gets data in (see README, "When an update is
+  # refused"). Like trigger-check, it only reads build's results, so its
+  # failure never holds back the data update or the deploy.
+  update-alert:
+    needs: build
+    if: "!cancelled() && github.event_name != 'push'"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # check out the scripts and read the committed data
+      issues: write # open, comment on or close the alert issue
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      LABEL: update-failed
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Decide whether to report the update
+        id: alert
+        env:
+          FALLBACK_ACTION: ${{ needs.build.outputs.action }}
+          FETCH: ${{ needs.build.outputs.fetch }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+          ERROR: ${{ needs.build.outputs.error }}
+        run: |
+          gh issue list --label "$LABEL" --state open --json number \
+            > "$RUNNER_TEMP/issues.json"
+          # The edition the site serves: the data file at the tip of the
+          # branch, which build may have just committed.
+          git fetch --quiet --depth=1 origin "$GITHUB_REF_NAME"
+          git show FETCH_HEAD:site/data/funds.json > "$RUNNER_TEMP/funds.json" \
+            || rm -f "$RUNNER_TEMP/funds.json"
+          python3 scripts/update_alert.py decide "$RUNNER_TEMP/issues.json" \
+            --event "$GITHUB_EVENT_NAME" \
+            --fallback-action "$FALLBACK_ACTION" \
+            --fetch "$FETCH" --commit "$COMMIT" --error="$ERROR" \
+            --edition "$RUNNER_TEMP/funds.json" \
+            --owner "$GITHUB_REPOSITORY_OWNER" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --readme-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY#when-an-update-is-refused" \
+            --message-file "$RUNNER_TEMP/message.md" >> "$GITHUB_OUTPUT"
+
+      - name: Open an issue about the refused update
+        if: steps.alert.outputs.action == 'open'
+        env:
+          DAY: ${{ steps.alert.outputs.day }}
+        run: |
+          gh label create "$LABEL" --color D93F0B \
+            --description "A day's TEFAS data update failed or was refused" \
+            2>/dev/null || true
+          gh issue create --label "$LABEL" \
+            --title "⚠️ No fund data update on $DAY" \
+            --body-file "$RUNNER_TEMP/message.md"
+
+      - name: Comment on the open update-failed issue
+        if: steps.alert.outputs.action == 'comment'
+        run: gh issue comment "${{ steps.alert.outputs.issue }}" --body-file "$RUNNER_TEMP/message.md"
+
+      - name: Close the update-failed issue
+        if: steps.alert.outputs.action == 'close'
+        run: |
+          gh issue comment "${{ steps.alert.outputs.issue }}" --body-file "$RUNNER_TEMP/message.md"
+          gh issue close "${{ steps.alert.outputs.issue }}"
+
+  # On pushes to main (code changes), run the unit and page tests and the
+  # workflow lint from test.yml before deploying. Data runs (schedule, workflow_dispatch) skip
   # this so that a test failure never holds back the daily data; instead the
   # build job's "Choose the code to deploy" step deploys only code whose tests
   # passed on an earlier push.
