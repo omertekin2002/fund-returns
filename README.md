@@ -272,7 +272,9 @@ The button is disabled until the data has loaded, and while no fund matches.
   (an equal one, on a holiday or a second run, is fine), or one that came
   back only partly: a price date with prices for under 80% of the funds
   priced anywhere in the window (every date in the committed editions had at
-  least 95%). The limits are constants at the top of the script.
+  least 95%). The limits are constants at the top of the script. When the
+  fallback run's fetch fails too, an issue says why (see
+  [When an update is refused](#when-an-update-is-refused)).
 - [`.github/workflows/update.yml`](.github/workflows/update.yml) runs the
   script, commits the new data file and `previous.json` together (giving a
   history of every update; `previous.json` is the same content as an earlier
@@ -294,7 +296,10 @@ The button is disabled until the data has loaded, and while no fund matches.
   [`scripts/fallback_action.py`](scripts/fallback_action.py) makes that
   decision. If cron-job.org didn't start a run that day, the
   fallback also opens an issue labelled `trigger-missed` that mentions the
-  owner (see [Daily trigger](#daily-trigger-cron-joborg)). Pushes to `main`
+  owner (see [Daily trigger](#daily-trigger-cron-joborg)). If the
+  fallback's fetch fails as well, so the day has no new data, it opens an
+  issue labelled `update-failed` that quotes the error (see
+  [When an update is refused](#when-an-update-is-refused)). Pushes to `main`
   redeploy the site without fetching, after its `tests` job (the three jobs
   from `test.yml`) passes. You can also run it by hand from the Actions tab
   (**Update fund data and deploy site › Run workflow**).
@@ -391,8 +396,38 @@ When the issue appears:
 
 The issue closes itself on the next weekday the trigger starts a run. A
 dispatch run whose fetch failed (for example TEFAS was down) still counts as
-a working trigger; that failure shows up in the Actions tab. If you pause the
-cron-job.org job on purpose, close the issue by hand.
+a working trigger; if the fallback's fetch fails too, the day gets its own
+issue (see [When an update is refused](#when-an-update-is-refused)). If you
+pause the cron-job.org job on purpose, close the issue by hand.
+
+### When an update is refused
+
+[`scripts/fetch_funds.py`](scripts/fetch_funds.py) refuses a TEFAS response
+that looks wrong (see [How it works](#how-it-works)) and fails the run
+without writing anything, so the site keeps serving the last good edition. A
+failed 10:15 run alone doesn't raise an alert: the 12:37 fallback fetches
+again, and a short TEFAS outage usually ends by then. When the fallback's
+fetch fails too, the day has no new edition, and the workflow's
+`update-alert` job opens an issue titled **⚠️ No fund data update on
+YYYY-MM-DD** with the label `update-failed`. It mentions the owner, quotes
+the error from the fetch (for example `ValueError: TEFAS returned 150
+funds, ...`), names the edition the site still serves and links the
+fallback run. A fallback that GitHub starts after midnight names the day it
+was scheduled for. On later days without data it comments on that issue
+instead of opening a new one. The decision is made by
+[`scripts/update_alert.py`](scripts/update_alert.py).
+
+When the issue appears, read the error. A TEFAS error or timeout usually
+fixes itself the next day. A refusal that repeats may mean TEFAS really
+changed, for example lists over 10% fewer funds: the limits are the
+constants at the top of `fetch_funds.py` (`MIN_EXPECTED_FUNDS`,
+`MIN_KEPT_FUNDS_PERCENT`, `MAX_MISSING_RETURN_PERCENT`, `MAX_PRICE_GAP_DAYS`,
+`MIN_DATE_COVERAGE_PERCENT` and others), and a data run started by hand
+after a change checks it.
+
+The issue closes itself, with a comment naming the edition now in, after the
+next run that fetches and commits data (the 10:15 run, the fallback or a
+manual run), or a fallback that finds the day's data already committed.
 
 ## Local development
 

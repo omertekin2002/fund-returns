@@ -18,7 +18,8 @@ for $GITHUB_OUTPUT, and writes the issue body or comment for that action to
 --message-file. It only decides; the workflow makes the API calls.
 
 Whether a dispatch run's fetch succeeded doesn't matter: if cron-job.org
-started it, the token works, and a failed fetch already shows up in Actions.
+started it, the token works. A day whose fetches all fail is reported by
+scripts/update_alert.py, in an `update-failed` issue of its own.
 
 Uses only the Python standard library so the workflow needs no install step.
 """
