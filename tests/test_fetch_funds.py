@@ -1113,15 +1113,16 @@ class ReadOutputTest(unittest.TestCase):
 
 
 class CheckPriceDatesTest(unittest.TestCase):
-    """check_price_dates() refuses a window with a hole, a stale end or an older end."""
+    """check_price_dates() refuses a window with a hole, a late start, a stale end or an older end."""
 
     TODAY = date(2026, 11, 27)  # a Friday
     # The 2026-11-27 edition's window: 2026-06-01 to 2026-11-27, weekdays
-    # (the real one also skips holidays).
+    # (the real one also skips holidays). It was asked for from 2026-05-29.
     WINDOW = business_days(date(2026, 6, 1), date(2026, 11, 27))
 
     def check(self, dates=None, today=TODAY, existing=None):
-        fetch_funds.check_price_dates(dates or self.WINDOW, today, existing)
+        start = today - timedelta(days=fetch_funds.PRICE_WINDOW_DAYS)
+        fetch_funds.check_price_dates(dates or self.WINDOW, start, today, existing)
 
     def existing(self, last):
         return {"fetchedAt": "2026-11-26T07:15:31Z", "funds": [], "priceDates": ["2026-06-01", last]}
@@ -1151,6 +1152,19 @@ class CheckPriceDatesTest(unittest.TestCase):
                 self.check(sorted(set(dates)))
         with self.assertRaisesRegex(ValueError, r"from 2026-05-15 to 2026-05-30 \(15 days"):
             self.check(["2026-05-15", "2026-05-30", *self.WINDOW])
+
+    def test_rejects_a_late_start_left_by_an_empty_first_request(self):
+        # 2026-06-12 is 14 days after the window's start, 2026-05-29.
+        self.check([day for day in self.WINDOW if day >= "2026-06-12"])
+        # The request for 2026-05-29..2026-06-26 came back empty.
+        dates = [day for day in self.WINDOW if day > "2026-06-26"]
+        with self.assertRaisesRegex(
+            ValueError,
+            r"^The first price date 2026-06-29 is 31 days after 2026-05-29, the window's "
+            r"start \(at most 14 expected\); the first TEFAS price request may have come "
+            r"back empty$",
+        ):
+            self.check(dates)
 
     def test_rejects_a_stale_end_left_by_an_empty_last_request(self):
         dates = [day for day in self.WINDOW if day <= "2026-11-12"]
@@ -1285,8 +1299,9 @@ class MainTest(unittest.TestCase):
         self.output = self.directory / "funds.json"
         self.previous = self.directory / "previous.json"
         for patcher in [
-            # A window that one price request covers.
-            mock.patch.object(fetch_funds, "PRICE_WINDOW_DAYS", fetch_funds.PRICE_REQUEST_DAYS),
+            # A window that one price request covers: 30 Sep to 3 Oct, the
+            # days of DATES and the run day.
+            mock.patch.object(fetch_funds, "PRICE_WINDOW_DAYS", 3),
             mock.patch.object(fetch_funds, "datetime", FixedDatetime),
             mock.patch("sys.argv", ["fetch_funds.py", str(self.output)]),
             mock.patch("sys.stdout", new_callable=io.StringIO),
@@ -1426,6 +1441,13 @@ class MainTest(unittest.TestCase):
             self.assert_refused(
                 [funds_response(), *self.window_responses(empty=1)],
                 r"^Price dates jump from 2026-08-06 to 2026-09-07 \(32 days; at most 14 expected\)",
+            )
+
+    def test_an_empty_first_price_request_changes_neither_file(self):
+        with mock.patch.multiple(fetch_funds, PRICE_WINDOW_DAYS=86, MAX_PRICE_ROWS=1000):
+            self.assert_refused(
+                [funds_response(), *self.window_responses(empty=0)],
+                r"^The first price date 2026-08-07 is 29 days after 2026-07-09, the window's start",
             )
 
     def test_a_partial_middle_or_last_price_request_changes_neither_file(self):

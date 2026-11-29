@@ -267,7 +267,8 @@ The button is disabled until the data has loaded, and while no fund matches.
   which would mean TEFAS sent an empty column), prices for too few dates
   or funds or a price list that may be cut off, or a price window that
   suggests one of its requests came back empty: two consecutive price dates
-  more than 14 days apart, a last price date more than 14 days before the
+  more than 14 days apart, a first price date more than 14 days after the
+  window's start, a last price date more than 14 days before the
   Istanbul fetch day, or a last price date earlier than the existing file's
   (an equal one, on a holiday or a second run, is fine), or one that came
   back only partly: a price date with prices for under 80% of the funds

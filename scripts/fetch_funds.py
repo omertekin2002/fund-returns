@@ -14,9 +14,9 @@ Uses only the Python standard library so the workflow needs no install step.
 The output file is only replaced after the response passes validation.
 Among other checks, the price window is refused when it looks like one of its
 TEFAS requests came back empty (a hole of more than two weeks between price
-dates, a stale last date, or one earlier than the existing file's) or only
-partly (a price date with prices for under 80% of the funds priced in the
-window).
+dates, a late first date, a stale last date, or one earlier than the existing
+file's) or only partly (a price date with prices for under 80% of the funds
+priced in the window).
 
 A NaN or infinite return or price from TEFAS (a JSON token, or a string such
 as "NaN" or "Infinity") counts as missing, like an empty value: the browser's
@@ -90,11 +90,13 @@ MAX_PRICE_ROWS = 100000
 # ~15, so far fewer means a response is broken.
 MIN_PRICE_DATES = 100
 # The window is many requests, and TEFAS may answer one with an empty list and
-# no error, leaving a hole of about a month (or a stale end) that the count
-# above doesn't catch. In the 42 editions with prices up to 2026-11-27,
-# consecutive price dates were never more than 6 days apart, and the last one
-# was never more than 1 day before the Istanbul fetch day. The longest market
-# closure, a 9-day bayram holiday with its weekends, leaves a 10-day gap.
+# no error, leaving a hole of about a month (or a late start or a stale end)
+# that the count above doesn't catch. In the 42 editions with prices up to
+# 2026-11-27, consecutive price dates were never more than 6 days apart, the
+# first one was never more than 5 days after the window's start, and the last
+# one was never more than 1 day before the Istanbul fetch day. The longest
+# market closure, a 9-day bayram holiday with its weekends, leaves a 10-day
+# gap.
 MAX_PRICE_GAP_DAYS = 14
 # A request may also come back partly, with rows for only some of the funds,
 # leaving them without about a month of prices. In the same 42 editions, every
@@ -325,18 +327,26 @@ def check_fund_count(funds, existing):
     )
 
 
-def check_price_dates(dates, today, existing):
+def check_price_dates(dates, start, today, existing):
     """Raise ValueError if the price window looks like a request came back empty.
 
-    dates are the window's price dates ("YYYY-MM-DD", sorted), today is the
-    Istanbul fetch day, and existing is the existing output file's data (see
-    read_output). The window is refused when two consecutive dates, or its last
-    date and today, are more than MAX_PRICE_GAP_DAYS apart, or when its last
-    date is earlier than the existing data's. Existing data without a valid
-    last price date skips that last check; an equal date (a holiday, or a
-    second run) passes.
+    dates are the window's price dates ("YYYY-MM-DD", sorted), start is the
+    first day the window asked TEFAS for, today is the Istanbul fetch day, and
+    existing is the existing output file's data (see read_output). The window
+    is refused when start and its first date, two consecutive dates, or its
+    last date and today, are more than MAX_PRICE_GAP_DAYS apart, or when its
+    last date is earlier than the existing data's. Existing data without a
+    valid last price date skips that last check; an equal date (a holiday, or
+    a second run) passes.
     """
     days = [date.fromisoformat(day) for day in dates]
+    late = (days[0] - start).days
+    if late > MAX_PRICE_GAP_DAYS:
+        raise ValueError(
+            f"The first price date {days[0]} is {late} days after {start}, the "
+            f"window's start (at most {MAX_PRICE_GAP_DAYS} expected); the first "
+            "TEFAS price request may have come back empty"
+        )
     for earlier, later in zip(days, days[1:]):
         gap = (later - earlier).days
         if gap > MAX_PRICE_GAP_DAYS:
@@ -621,7 +631,7 @@ def main():
     codes = [fund["code"] for fund in funds]
     price_responses = fetch_prices(start, end)
     price_dates, prices = parse_prices(price_responses, codes)
-    check_price_dates(price_dates, end, existing)
+    check_price_dates(price_dates, start, end, existing)
     check_price_coverage(price_dates, prices)
     sizes = parse_sizes(price_responses, set(codes))
     for fund in funds:
