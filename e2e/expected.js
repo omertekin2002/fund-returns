@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { classifyFunds, membershipChanges } from "../site/changes.js";
 import { dataCoverage } from "../site/coverage.js";
 import { RULES } from "../site/filter.js";
+import { returnPeriods } from "../site/returnperiod.js";
 import { RISK_FREE_UMBRELLA } from "../site/sharpe.js";
 import { recentCount, recentPrices, sparkline } from "../site/sparkline.js";
 import { withPassingFunds, withSizes } from "../tests/fund-fixtures.mjs";
@@ -34,6 +35,10 @@ export const hasTrend = new Map(
 // The price window and the counts of funds without a 1M return, a Sharpe
 // ratio or a risk level, over every fund.
 export const coverage = dataCoverage(data, funds);
+
+// The dates TEFAS's 1M and 3M returns cover, worked out from the served
+// data's prices.
+export const periods = returnPeriods(data.funds, data.priceDates);
 
 export const passing = funds.filter((f) => !f.reason);
 export const excluded = funds.filter((f) => f.reason);

@@ -149,17 +149,43 @@ Next to the update time, the banner names the price dates the data holds:
 the first and last day with TEFAS prices and how many there are, e.g.
 `Prices 12 May – 10 Nov 2026 (125 days)` (days without prices, such as
 holidays, are not counted). These are the days behind the Sharpe ratios; the
-4-week lines use the last four weeks of them. TEFAS gives no date for the period returns, so the page
-doesn't give one either. Without valid `priceDates` in the data file it says
-`Price dates unknown`.
+4-week lines use the last four weeks of them. Without valid `priceDates` in
+the data file it says `Price dates unknown`.
 
-Under the summary in the panel below the table, one sentence says how many
-funds have no 1M return (rule 1 excludes them), no Sharpe ratio (rule 6
-allows that) and no risk level, e.g. "Of 1,071 funds, 9 have no 1M return
+TEFAS gives no date for the period returns, but the 1M and 3M ones can be
+worked out from the prices. Under the summary in the panel below the table,
+one sentence names them, e.g. "TEFAS's 1M returns run 2 Nov – 30 Nov 2026 (28
+days) and its 3M returns 31 Aug – 30 Nov 2026. Longer periods carry no date."
+The 1M period's length
+changes from day to day (31 days on one day, 28 the next when the earlier
+month's day falls on a weekend), and with it every fund's 1M return, so a
+fund can leave the passing list though its price didn't fall. The dates are
+worked out in the browser by [`site/returnperiod.js`](site/returnperiod.js):
+
+- A period ends on the last price date. For each fund with that return and a
+  price on the last date, the page finds the earlier price dates whose price
+  ratio matches the return within 0.01 percentage points (more for large
+  returns, in proportion to the gross return).
+- A fund that matches exactly one date votes for it. Flat-priced funds, such
+  as some money market funds, match several and don't vote.
+- The period is dated only when at least half the funds with that return
+  vote (and at least 3), and at least 95% of the voters name the same date.
+  On a normal day about 85–90% of funds vote and all of them agree.
+- Otherwise the period isn't dated: the page reads the dates from the data
+  rather than following TEFAS's calendar, so if TEFAS changes how it works
+  out its returns, the page says it can't date them instead of naming a
+  wrong date. When neither period can be dated, it says "TEFAS's period
+  returns carry no date.", and when one can, it names that one and says the
+  others carry no date.
+- 6M, 1Y, YTD, 3Y and 5Y aren't dated: they start at or before the first day
+  of the six-month price window.
+
+After it, a second sentence says how many funds have no 1M return (rule 1
+excludes them), no Sharpe ratio (rule 6 allows that) and no risk level, e.g. "Of 1,071 funds, 9 have no 1M return
 (rule 1 excludes them), 8 have no Sharpe ratio (rule 6 allows that) and 117
 have no risk level." A count of 0 is left out. The counts cover every fund in
-the data, whatever the view, filters or search. Both lines are worked out by
-[`site/coverage.js`](site/coverage.js).
+the data, whatever the view, filters or search. The banner line and the
+counts are worked out by [`site/coverage.js`](site/coverage.js).
 
 ## Fund size
 

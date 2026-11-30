@@ -134,9 +134,9 @@ const formatDay = (day) => dayFormat.format(new Date(`${day}T00:00:00Z`));
 
 // The warning for prices behind the update, e.g. "TEFAS prices end on 20 Nov
 // 2026, before this update on 27 Nov 2026: the Sharpe ratios and 4-week price
-// lines stop at that day.", or null when pricesBehind is false. Only those
-// come from the prices: TEFAS gives no date for the period returns, so the
-// warning doesn't date them.
+// lines stop at that day.", or null when pricesBehind is false. TEFAS gives
+// no date for the period returns; the rail dates the 1M and 3M ones from the
+// prices (see returnperiod.js), so the warning doesn't repeat them.
 export function pricesBehindText(fetchedAt, lastPriceDate) {
   if (!pricesBehind(fetchedAt, lastPriceDate)) return null;
   return (

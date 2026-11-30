@@ -95,3 +95,40 @@ export function withoutPassingFunds(data) {
 export function withOnePassingFund(data) {
   return withPassingFunds(withoutPassingFunds(data), 1);
 }
+
+// A small data file whose 1M and 3M returns are worked out from its prices,
+// as TEFAS's are: the 1M return from 2 Nov 2026 and the 3M return from 31 Aug
+// 2026, both to 30 Nov 2026. The prices are on weekdays from 1 Jun 2026, with
+// 30 Oct taken out as a holiday. Each fund's prices grow at a different rate,
+// so each return matches one price date. `offset` is added to every return:
+// with 0.5, no return matches any price date.
+export function datedReturnsData(offset = 0) {
+  const priceDates = [];
+  for (let t = Date.parse("2026-06-01T00:00:00Z"); t <= Date.parse("2026-11-30T00:00:00Z"); t += 86400000) {
+    const date = new Date(t);
+    const day = date.toISOString().slice(0, 10);
+    if (![0, 6].includes(date.getUTCDay()) && day !== "2026-10-30") priceDates.push(day);
+  }
+  const ret = (prices, start) =>
+    Math.round((prices.at(-1) / prices[priceDates.indexOf(start)] - 1) * 100 * 1e4) / 1e4 + offset;
+  const funds = Array.from({ length: 12 }, (_, i) => {
+    const prices = priceDates.map((_, day) => Math.round(10 * (1 + 0.001 + i * 0.0003) ** day * 1e6) / 1e6);
+    return {
+      code: `D${String(i).padStart(2, "0")}`,
+      name: `DATED ${i} PORTFÖY FONU`,
+      umbrella: "Hisse Senedi Şemsiye Fonu",
+      risk: 5,
+      returns: { "1m": ret(prices, "2026-11-02"), "3m": ret(prices, "2026-08-31") },
+      size: 1e8,
+      prices,
+    };
+  });
+  return {
+    fetchedAt: "2026-11-30T07:15:00Z",
+    source: "test",
+    fundType: "YAT",
+    fundCount: funds.length,
+    priceDates,
+    funds,
+  };
+}

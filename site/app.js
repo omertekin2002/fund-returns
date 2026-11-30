@@ -6,6 +6,7 @@ import { emptyMessage, inView } from "./empty.js";
 import { RULES } from "./filter.js";
 import { freshnessNotes } from "./freshness.js";
 import { isNewEdition, shouldRecheck } from "./refresh.js";
+import { returnPeriods, returnPeriodsText } from "./returnperiod.js";
 import { cappedText, ROW_LIMIT, showAllText, visibleRows } from "./rowlimit.js";
 import { ruleCounts, ruleCountsNote, ruleCountText } from "./rulecounts.js";
 import { formatSize } from "./size.js";
@@ -522,7 +523,9 @@ async function init() {
     const coverage = dataCoverage(data, state.funds);
     els.priceDates.textContent = priceWindowText(coverage.window);
     els.priceDates.title = "The first and last day with TEFAS prices in the data";
-    els.coverage.textContent = coverageText(coverage.counts);
+    // The dates TEFAS's 1M and 3M returns cover, worked out from the prices.
+    const periods = returnPeriods(data.funds, data.priceDates);
+    els.coverage.textContent = `${returnPeriodsText(periods)} ${coverageText(coverage.counts)}`;
     els.coverage.hidden = false;
     state.freshness = {
       summary:

@@ -3,12 +3,19 @@ import { test, expect } from "./fixtures.js";
 import { readFile } from "node:fs/promises";
 import { RULES } from "../site/filter.js";
 import { changesSummary, classifyFunds, membershipChanges } from "../site/changes.js";
-import { coverageText, priceWindowText } from "../site/coverage.js";
+import { coverageText, dataCoverage, priceWindowText } from "../site/coverage.js";
 import { istanbulDate, lateText, pricesBehindText } from "../site/freshness.js";
 import { ROW_LIMIT } from "../site/rowlimit.js";
+import { returnPeriodsText } from "../site/returnperiod.js";
 import { ruleCountsNote, ruleCountText } from "../site/rulecounts.js";
 import { formatSize } from "../site/size.js";
-import { withOnePassingFund, withoutPassingFunds, withoutSizes, withPassingFunds } from "../tests/fund-fixtures.mjs";
+import {
+  datedReturnsData,
+  withOnePassingFund,
+  withoutPassingFunds,
+  withoutSizes,
+  withPassingFunds,
+} from "../tests/fund-fixtures.mjs";
 import {
   committedData,
   committedPrevious,
@@ -23,6 +30,7 @@ import {
   hasTrend,
   normalize,
   passing,
+  periods,
   previousData,
   ruleCounts,
   umbrellas,
@@ -1267,6 +1275,9 @@ test.describe("the table on laptop and desktop screens", () => {
 test.describe("price dates and coverage", () => {
   const priceDates = (page) => page.locator("#price-dates");
   const sentence = (page) => page.locator("#coverage");
+  // The rail's note: the period dates, then the counts.
+  const railText = (counts, dated = periods) => `${returnPeriodsText(dated)} ${coverageText(counts)}`;
+  const UNDATED = "TEFAS's period returns carry no date.";
   // A date as the page formats price dates, e.g. "30 Oct 2026".
   const fullDate = (day) =>
     new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", dateStyle: "medium" }).format(new Date(`${day}T00:00:00Z`));
@@ -1302,7 +1313,7 @@ test.describe("price dates and coverage", () => {
     };
     expect(coverage.counts).toEqual(counts);
     await expect(sentence(page)).toBeVisible();
-    await expect(sentence(page)).toHaveText(coverageText(counts));
+    await expect(sentence(page)).toHaveText(railText(counts));
     await expect(sentence(page)).toContainText(`Of ${formatCount(funds.length)} funds`);
     for (const [key, text] of [
       ["noMonthReturn", "no 1M return"],
@@ -1317,7 +1328,7 @@ test.describe("price dates and coverage", () => {
   test("the counts don't follow the view, the filters or the search", async ({ page }) => {
     await page.route("**/data/previous.json", (route) => route.fulfill({ json: previousData().previous }));
     await open(page);
-    const expected = coverageText(coverage.counts);
+    const expected = railText(coverage.counts);
     const banner = priceWindowText(coverage.window);
     await expect(sentence(page)).toHaveText(expected);
     await page.locator('[data-view="all"]').click();
@@ -1343,17 +1354,45 @@ test.describe("price dates and coverage", () => {
       await page.route("**/data/funds.json", (route) => route.fulfill({ json: copy }));
       await open(page);
       await expect(priceDates(page)).toHaveText("Price dates unknown");
-      await expect(sentence(page)).toHaveText(coverageText(coverage.counts));
+      // Without price dates, the period returns can't be dated either.
+      await expect(sentence(page)).toHaveText(`${UNDATED} ${coverageText(coverage.counts)}`);
       await expect(rows(page)).toHaveCount(passing.length);
       expect(errors).toEqual([]);
     });
   }
 
-  test("no text names a date for the period returns", async ({ page }) => {
+  test("the rail dates TEFAS's 1M and 3M returns from the committed prices", async ({ page }) => {
     await open(page);
-    const text = await page.locator("body").innerText();
-    expect(text).not.toMatch(/\bas of\b/i);
-    expect(text).not.toMatch(/returns? (on|at|from|to) \d/i);
+    const last = data.priceDates.at(-1);
+    expect(periods["1m"]?.end).toBe(last);
+    expect(periods["3m"]?.end).toBe(last);
+    await expect(sentence(page)).toHaveText(railText(coverage.counts));
+    await expect(sentence(page)).toContainText(`(${periods["1m"].days} days)`);
+    // The banner still names the price dates, not the period returns.
+    await expect(priceDates(page)).toHaveText(/^Prices /);
+  });
+
+  test("names the dates the returns were worked out over", async ({ page }) => {
+    const errors = collectErrors(page);
+    const dated = datedReturnsData();
+    await page.route("**/data/funds.json", (route) => route.fulfill({ json: dated }));
+    await page.goto("./");
+    const counts = dataCoverage(dated, classifyFunds(dated.funds)).counts;
+    await expect(sentence(page)).toHaveText(
+      "TEFAS's 1M returns run 2 Nov – 30 Nov 2026 (28 days) and its 3M returns 31 Aug – 30 Nov 2026. " +
+        `Longer periods carry no date. ${coverageText(counts)}`,
+    );
+    expect(errors).toEqual([]);
+  });
+
+  test("says the period returns carry no date when they match no single price date", async ({ page }) => {
+    const errors = collectErrors(page);
+    const undated = datedReturnsData(0.5);
+    await page.route("**/data/funds.json", (route) => route.fulfill({ json: undated }));
+    await page.goto("./");
+    const counts = dataCoverage(undated, classifyFunds(undated.funds)).counts;
+    await expect(sentence(page)).toHaveText(`${UNDATED} ${coverageText(counts)}`);
+    expect(errors).toEqual([]);
   });
 
   test("are left out when the data fails to load", async ({ page }) => {
