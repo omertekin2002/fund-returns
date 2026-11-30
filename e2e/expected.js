@@ -66,10 +66,15 @@ export function filtered({ type = "", risk = "" } = {}) {
 // gone), and another passing fund was not in the data yet (so it entered by
 // appearing). Money market funds are left alone so the risk-free return is the
 // same. The expected changes are worked out with changes.js, as the page does.
-export function previousData() {
+// With `leftLast`, the two funds that left are the excluded funds with the
+// lowest (or no) 1M return, so they sort last in the All view's default order
+// (1M, highest first, missing last), far past its first ROW_LIMIT rows, as
+// on a day when the funds that left fell hard.
+export function previousData({ leftLast = false } = {}) {
   const enteredCodes = passing.slice(0, 2).map((f) => f.code);
-  const leftCodes = excluded
-    .filter((f) => f.umbrella !== RISK_FREE_UMBRELLA)
+  const candidates = excluded.filter((f) => f.umbrella !== RISK_FREE_UMBRELLA);
+  const oneMonth = (f) => f.returns?.["1m"] ?? -Infinity;
+  const leftCodes = (leftLast ? [...candidates].sort((a, b) => oneMonth(a) - oneMonth(b)) : candidates)
     .slice(0, 2)
     .map((f) => f.code);
   const donor = data.funds.find((f) => f.code === passing.find((p) => p.umbrella !== RISK_FREE_UMBRELLA).code);

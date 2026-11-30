@@ -1803,6 +1803,21 @@ test.describe("changes since the previous update", () => {
   // The codes of the table's rows, sorted as changes.js sorts them.
   const rowCodes = async (page) =>
     (await page.locator("#funds tbody td.col-code a").allTextContents()).sort((a, b) => a.localeCompare(b, "tr"));
+  // Opens the All view and expects the summary of `changes` (since the
+  // previous update fetched at previousFetchedAt) and one NEW badge per fund
+  // that entered and one LEFT badge per fund that left and is still in the
+  // data. It counts with every row shown: the All view lists only the first
+  // ROW_LIMIT rows at first, and the funds that left often rank below them.
+  async function expectSummaryAndBadges(page, changes, previousFetchedAt) {
+    const listed = changes.left.filter((code) => !changes.gone.includes(code));
+    await open(page, "?view=all");
+    await expect(summary(page)).toHaveText(changesSummary(changes, previousFetchedAt));
+    await showEveryRow(page, funds.length);
+    await expect(badges(page, "NEW")).toHaveCount(changes.entered.length);
+    expect(await badgeCodes(page, "NEW")).toEqual(changes.entered);
+    await expect(badges(page, "LEFT")).toHaveCount(listed.length);
+    expect(await badgeCodes(page, "LEFT")).toEqual(listed);
+  }
   async function expectCounts(page, { passing, excluded }) {
     await expect(page.locator('[data-count="passing"]')).toHaveText(formatCount(passing));
     await expect(page.locator('[data-count="excluded"]')).toHaveText(formatCount(excluded));
@@ -2097,10 +2112,33 @@ test.describe("changes since the previous update", () => {
   test("the summary and badges match the committed previous update", async ({ page }) => {
     test.skip(!committedPrevious, "no data/previous.json committed yet");
     const committed = membershipChanges(funds, classifyFunds(committedPrevious.funds));
-    await open(page, "?view=all");
-    await expect(summary(page)).toHaveText(changesSummary(committed, committedPrevious.fetchedAt));
-    await expect(badges(page, "NEW")).toHaveCount(committed.entered.length);
-    await expect(badges(page, "LEFT")).toHaveCount(committed.left.length - committed.gone.length);
+    await expectSummaryAndBadges(page, committed, committedPrevious.fetchedAt);
+  });
+
+  // The same check on a day when the funds that left rank past the All
+  // view's first ROW_LIMIT rows, whatever the committed data ranks them.
+  test.describe("with funds that left ranked past the first rows of the All view", () => {
+    const low = previousData({ leftLast: true });
+    const lowListed = low.changes.left.filter((code) => !low.changes.gone.includes(code));
+
+    test.beforeEach(async ({ page }) => {
+      await page.route("**/data/previous.json", (route) => route.fulfill({ json: low.previous }));
+    });
+
+    test("the fixture's funds that left are not among the first rows", async ({ page }) => {
+      expect(low.changes.left).toEqual(expect.arrayContaining(low.leftCodes));
+      expect(funds.length).toBeGreaterThan(ROW_LIMIT);
+      await open(page, "?view=all");
+      await expect(summary(page)).toBeVisible();
+      await expect(rows(page)).toHaveCount(ROW_LIMIT);
+      const firstRows = await rowCodes(page);
+      for (const code of lowListed) expect(firstRows, code).not.toContain(code);
+      await expect(badges(page, "LEFT")).toHaveCount(0);
+    });
+
+    test("the summary and badges count them once every row is shown", async ({ page }) => {
+      await expectSummaryAndBadges(page, low.changes, low.previous.fetchedAt);
+    });
   });
 
   test("without a previous update the page shows nothing about changes, without errors", async ({ page }) => {
