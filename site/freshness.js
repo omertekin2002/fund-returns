@@ -144,3 +144,45 @@ export function pricesBehindText(fetchedAt, lastPriceDate) {
     "the Sharpe ratios and 4-week price lines stop at that day."
   );
 }
+
+// The update time as the banner shows it, e.g. "27 Nov 2026, 10:15"; null
+// when fetchedAt is missing or unreadable.
+function formatFetched(fetchedAt) {
+  const date = new Date(fetchedAt);
+  if (typeof fetchedAt !== "string" || Number.isNaN(date.getTime())) return null;
+  return fetchedFormat.format(date);
+}
+
+// What the page says about how current the data is at `now`, for an update
+// fetched at fetchedAt whose last TEFAS price date is lastPriceDate:
+// - status: the sentences added to the summary under the table, each with a
+//   leading space, or "" when all is well;
+// - warning: the line above the table, or null when there is nothing to warn
+//   about.
+// A stale or late update and lagging prices are separate problems, so when
+// both apply both are said, the update one first. Stale and late never apply
+// together. The page works this out at load, and again when it comes back
+// into view (see refresh.js), so the two can't drift.
+export function freshnessNotes(fetchedAt, lastPriceDate, now = new Date()) {
+  const stale = isStale(fetchedAt, now);
+  const late = lateText(fetchedAt, now);
+  const behind = pricesBehindText(fetchedAt, lastPriceDate);
+  const status =
+    (stale ? " The latest daily update is missing, so these figures may be out of date." : "") +
+    (late ? " Today's update hasn't arrived yet, so these figures are from an earlier day." : "") +
+    (behind
+      ? " The latest TEFAS prices are older than this update, so the Sharpe ratios and price lines stop at an earlier day."
+      : "");
+  const warnings = [];
+  if (stale) {
+    const fetched = formatFetched(fetchedAt);
+    warnings.push(
+      fetched
+        ? `Data may be out of date: last updated ${fetched} Istanbul time. The daily update has not run since.`
+        : "Data may be out of date: the time of the last update is unknown.",
+    );
+  }
+  if (late) warnings.push(late);
+  if (behind) warnings.push(behind);
+  return { status, warning: warnings.length > 0 ? warnings.join(" ") : null };
+}

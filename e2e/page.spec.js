@@ -1575,6 +1575,201 @@ test.describe("prices behind the update", () => {
   });
 });
 
+// A page left open comes back into view (see refresh.js): at most every 10
+// minutes it fetches data/funds.json again, reloads for a newer edition, and
+// otherwise works the warnings out again for the time now.
+test.describe("re-check when the page comes back into view", () => {
+  const lastPrice = coverage.window.last;
+  let time = Date.parse(`${lastPrice}T00:00:00Z`);
+  while (new Date(time).getUTCDay() !== 5) time -= 24 * 60 * 60 * 1000;
+  const friday = new Date(time).toISOString().slice(0, 10);
+  const monday = daysAfter(friday, 3);
+  const tuesday = daysAfter(friday, 4);
+  const fridayEdition = fetchedOn(data, friday);
+  const mondayEdition = fetchedOn(data, monday);
+  const at = (day, local) => new Date(`${day}T${local}:00+03:00`);
+  const updatedText = (fundsData) =>
+    `Updated ${new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/Istanbul",
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(fundsData.fetchedAt))}`;
+  const statusLate = "Today's update hasn't arrived yet, so these figures are from an earlier day.";
+
+  // Serves data/funds.json from `served` (an edition, or "error" for HTTP 500,
+  // or "offline" for a network error) and counts the requests for it.
+  async function serve(page) {
+    const server = { served: fridayEdition, requests: 0 };
+    await page.route("**/data/funds.json", (route) => {
+      server.requests += 1;
+      if (server.served === "error") return route.fulfill({ status: 500, body: "" });
+      if (server.served === "offline") return route.abort("internetdisconnected");
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify(server.served) });
+    });
+    return server;
+  }
+
+  // Opens the page on Friday at 10:20 with Friday's edition, and counts the
+  // page's loads so a test can tell whether it reloaded.
+  async function openOnFriday(page, search = "") {
+    const server = await serve(page);
+    const loads = { count: 0 };
+    page.on("load", () => {
+      loads.count += 1;
+    });
+    await page.clock.setFixedTime(at(friday, "10:20"));
+    await open(page, search);
+    await expect(page.locator("#updated")).toHaveText(updatedText(fridayEdition));
+    await expect(page.locator("#stale")).toBeHidden();
+    expect(server.requests).toBe(1);
+    return { server, loads };
+  }
+
+  // Hides the page and shows it again, as a phone does when the reader comes
+  // back to the tab; or, with "pageshow", restores it from the back/forward cache.
+  const comeBack = (page, how = "visibilitychange") =>
+    page.evaluate((how) => {
+      if (how === "pageshow") {
+        dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        return;
+      }
+      for (const visibility of ["hidden", "visible"]) {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+    }, how);
+
+  // Comes back and waits until the re-check's request has been answered (or
+  // has failed) and the page had time to act on it.
+  async function comeBackAndSettle(page, server, how) {
+    const before = server.requests;
+    await comeBack(page, how);
+    await expect.poll(() => server.requests).toBe(before + 1);
+    await page.waitForTimeout(300);
+  }
+
+  for (const how of ["visibilitychange", "pageshow"]) {
+    test(`a newer edition reloads the page after ${how}, keeping the URL's view, filters, search and sort`, async ({
+      page,
+    }) => {
+      const search = "?view=all&sort=sharpe&dir=asc&q=a&risk=4";
+      const { server, loads } = await openOnFriday(page, search);
+      await page.clock.setFixedTime(at(monday, "11:05"));
+      server.served = mondayEdition;
+      await Promise.all([page.waitForEvent("load"), comeBack(page, how)]);
+      await expect(page.locator("#updated")).toHaveText(updatedText(mondayEdition));
+      expect(loads.count).toBe(2);
+      expect(new URL(page.url()).search).toBe(search);
+      await expect(page.locator('[data-view="all"]')).toHaveAttribute("aria-pressed", "true");
+      await expect(page.locator("#search")).toHaveValue("a");
+      await expect(page.locator("#risk-filter")).toHaveValue("4");
+      await expect(header(page, "sharpe")).toHaveAttribute("aria-sort", "ascending");
+      // Monday's edition at 11:05 Monday is current.
+      await expect(page.locator("#stale")).toBeHidden();
+      await expect(page.locator("#status")).not.toContainText("hasn't arrived");
+    });
+  }
+
+  test("the same edition doesn't reload, and shows the late note after 11:00 on the next weekday", async ({ page }) => {
+    const { server, loads } = await openOnFriday(page);
+    await page.clock.setFixedTime(at(monday, "11:05"));
+    await comeBackAndSettle(page, server);
+    expect(loads.count).toBe(1);
+    const stale = page.locator("#stale");
+    await expect(stale).toBeVisible();
+    await expect(stale).toHaveText(lateText(fridayEdition.fetchedAt, at(monday, "11:05")));
+    await expect(page.locator("#status")).toContainText(statusLate);
+    await expect(page.locator("#status")).not.toContainText("may be out of date");
+    await expect(rows(page)).toHaveCount(passing.length);
+  });
+
+  test("the same edition a whole weekday later shows the stale warning instead of the late note", async ({ page }) => {
+    const { server, loads } = await openOnFriday(page);
+    await page.clock.setFixedTime(at(monday, "11:05"));
+    await comeBackAndSettle(page, server);
+    await expect(page.locator("#stale")).toContainText("hasn't arrived");
+    await page.clock.setFixedTime(at(tuesday, "11:05"));
+    await comeBackAndSettle(page, server);
+    expect(loads.count).toBe(1);
+    const stale = page.locator("#stale");
+    await expect(stale).toBeVisible();
+    await expect(stale).toHaveText(/^Data may be out of date: last updated .* Istanbul time\. The daily update has not run since\.$/);
+    await expect(stale).not.toContainText("hasn't arrived");
+    await expect(page.locator("#status")).toContainText("may be out of date");
+    await expect(page.locator("#status")).not.toContainText("hasn't arrived");
+  });
+
+  test("makes no request within 10 minutes of the last load or check", async ({ page }) => {
+    const { server } = await openOnFriday(page);
+    await page.clock.setFixedTime(at(friday, "10:29"));
+    await comeBack(page);
+    await page.waitForTimeout(300);
+    expect(server.requests).toBe(1);
+    // Ten minutes after the load: a check.
+    await page.clock.setFixedTime(at(friday, "10:30"));
+    await comeBackAndSettle(page, server);
+    expect(server.requests).toBe(2);
+    // Five minutes after that check: none.
+    await page.clock.setFixedTime(at(friday, "10:35"));
+    await comeBack(page);
+    await comeBack(page, "pageshow");
+    await page.waitForTimeout(300);
+    expect(server.requests).toBe(2);
+  });
+
+  test("a page shown without coming back from the cache makes no request", async ({ page }) => {
+    const { server } = await openOnFriday(page);
+    await page.clock.setFixedTime(at(monday, "11:05"));
+    await page.evaluate(() => dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false })));
+    await page.waitForTimeout(300);
+    expect(server.requests).toBe(1);
+  });
+
+  for (const failure of ["error", "offline"]) {
+    test(`a failed re-check (${failure}) keeps the table and still shows the late note`, async ({ page }) => {
+      const { server, loads } = await openOnFriday(page);
+      await page.clock.setFixedTime(at(monday, "11:05"));
+      server.served = failure;
+      await comeBackAndSettle(page, server);
+      expect(loads.count).toBe(1);
+      await expect(page.locator("#pass-sticker")).toHaveText(`${formatCount(passing.length)} funds pass`);
+      await expect(page.locator("#updated")).toHaveText(updatedText(fridayEdition));
+      await expect(rows(page)).toHaveCount(passing.length);
+      await expect(page.locator("#stale")).toHaveText(lateText(fridayEdition.fetchedAt, at(monday, "11:05")));
+      await expect(page.locator("#status")).toContainText(statusLate);
+      await expect(page.locator("#status")).not.toContainText("Could not load fund data");
+    });
+  }
+
+  test("an unchanged edition changes nothing on a 390 px screen", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    // Without previous.json, so the changes summary, which loads after the
+    // table, can't change the page while it is watched.
+    await page.route("**/data/previous.json", (route) => route.fulfill({ status: 404, body: "" }));
+    const { server, loads } = await openOnFriday(page, "?view=excluded");
+    await page.evaluate(() => {
+      window.mutations = 0;
+      const observer = new MutationObserver((records) => {
+        window.mutations += records.length;
+      });
+      for (const selector of ["#funds", "#stale", "#status", ".banner-side"]) {
+        observer.observe(document.querySelector(selector), {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          characterData: true,
+        });
+      }
+    });
+    await page.clock.setFixedTime(at(friday, "10:40"));
+    await comeBackAndSettle(page, server);
+    expect(loads.count).toBe(1);
+    expect(await page.evaluate(() => window.mutations)).toBe(0);
+    await expect(rows(page)).toHaveCount(Math.min(excluded.length, ROW_LIMIT));
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+});
+
 test("reports a failed data request", async ({ page }) => {
   await page.route("**/data/funds.json", (route) => route.fulfill({ status: 500, body: "" }));
   await page.goto("./");

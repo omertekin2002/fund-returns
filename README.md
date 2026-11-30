@@ -14,6 +14,13 @@ are from, so a refused or missed morning update doesn't pass as today's.
 It also warns when the prices lag
 the update: the last TEFAS price date is two or more weekdays before the
 fetch day.
+A page left open (phones keep a tab for days and restore it without
+reloading) checks again when it comes back into view, or back from the
+back/forward cache: it works these warnings out again for the time now, and,
+at most every 10 minutes, fetches the data file again and reloads if a newer
+edition is out. The view, filters, search and sort are in the URL, so the
+reload keeps them. If the check fails, the table stays as it is (see
+[`site/refresh.js`](site/refresh.js)).
 The table can be narrowed to one fund type (umbrella) and one risk level
 (1–7, exactly that level; funds with no risk level only show without a risk
 filter). The Passing / Excluded / All counts follow these filters; the
