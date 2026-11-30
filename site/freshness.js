@@ -1,8 +1,14 @@
 // Whether the data file is stale: a whole Istanbul weekday (Monday to Friday)
-// has gone by without a fetch. The update runs every weekday, sometimes hours
-// late, so data from the last weekday before today still counts as fresh
-// (e.g. Friday's data on Saturday, Sunday and Monday). Public holidays need no
-// calendar: the workflow still runs and writes a new fetchedAt on those days.
+// has gone by without a fetch. Data from the last weekday before today still
+// counts as fresh (e.g. Friday's data on Saturday, Sunday and Monday), because
+// today's update may not have run yet. Public holidays need no calendar: the
+// workflow still runs and writes a new fetchedAt on those days.
+//
+// Whether today's update is late (isLate): the update starts at 10:15 Istanbul
+// time every weekday and lands within a minute, so from LATE_AFTER on a
+// weekday, data from an earlier day (but not stale) means today's update was
+// refused or never started. The stale warning is stronger, so the two never
+// apply together.
 //
 // Whether the prices lag the update (pricesBehind): fetchedAt is the retrieval
 // time, not the price date, so an update can be fresh while its last TEFAS
@@ -43,6 +49,57 @@ export function isStale(fetchedAt, now = new Date()) {
   const today = istanbulDate(now);
   if (!today) return true;
   return fetched < previousWeekday(today);
+}
+
+// The Istanbul time at which the update normally starts, and the time after
+// which a weekday's update counts as late: 45 minutes later, which leaves room
+// for the run and the Pages cache.
+export const UPDATE_TIME = "10:15";
+export const LATE_AFTER = "11:00";
+
+const timeFormat = new Intl.DateTimeFormat("en-GB", {
+  timeZone: TIME_ZONE,
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+// The Istanbul time of day of a valid instant, as "HH:MM".
+function istanbulTime(date) {
+  const parts = Object.fromEntries(timeFormat.formatToParts(date).map((p) => [p.type, p.value]));
+  return `${parts.hour}:${parts.minute}`;
+}
+
+// True when a "YYYY-MM-DD" date is a Saturday or Sunday.
+const isWeekend = (day) => [0, 6].includes(new Date(`${day}T00:00:00Z`).getUTCDay());
+
+// True when today's update should be in but isn't: today in Istanbul is a
+// weekday, it is LATE_AFTER or later there, fetchedAt is from an earlier
+// Istanbul day, and the data is not stale. An unreadable fetchedAt is not
+// late: it is stale.
+export function isLate(fetchedAt, now = new Date()) {
+  const fetched = fetchDay(fetchedAt);
+  const today = istanbulDate(now);
+  if (!fetched || !today || isWeekend(today)) return false;
+  if (istanbulTime(now) < LATE_AFTER || fetched >= today) return false;
+  return !isStale(fetchedAt, now);
+}
+
+const fetchedFormat = new Intl.DateTimeFormat("en-GB", {
+  timeZone: TIME_ZONE,
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+// The note for a late update, e.g. "Today's update hasn't arrived yet: it
+// normally lands around 10:15 Istanbul time. These figures are from the update
+// on 27 Nov 2026, 10:15.", or null when isLate is false.
+export function lateText(fetchedAt, now = new Date()) {
+  if (!isLate(fetchedAt, now)) return null;
+  return (
+    `Today's update hasn't arrived yet: it normally lands around ${UPDATE_TIME} Istanbul time. ` +
+    `These figures are from the update on ${fetchedFormat.format(new Date(fetchedAt))}.`
+  );
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;

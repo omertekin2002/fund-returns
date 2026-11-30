@@ -7,7 +7,11 @@ and Sharpe ratio criteria. A GitHub Actions workflow refreshes the data every we
 job starts it, because GitHub starts its own scheduled runs hours late. The
 page shows the time the data was actually fetched, and shows a warning when a
 whole weekday has gone by without an update (see
-[`site/freshness.js`](site/freshness.js)). It also warns when the prices lag
+[`site/freshness.js`](site/freshness.js)). From 11:00 Istanbul time on a
+weekday, if the data is from an earlier day (but not that old), it says
+instead that today's update hasn't arrived yet and which update the figures
+are from, so a refused or missed morning update doesn't pass as today's.
+It also warns when the prices lag
 the update: the last TEFAS price date is two or more weekdays before the
 fetch day.
 The table can be narrowed to one fund type (umbrella) and one risk level
@@ -500,7 +504,11 @@ restored from the URL, with unknown values ignored; that the banner's price date
 `coverage.js` works out from the data, don't change with the view, filters or
 search, say `Price dates unknown` without errors when `priceDates` is missing
 or malformed, and fit a 320 px screen; that the stale data
-warning appears only when the data is old, and that the warning names both
+warning appears only when the data is old; that the note saying today's
+update hasn't arrived shows on a weekday from 11:00 Istanbul time with the
+previous weekday's data (not at 10:59, at the weekend, on the data's own
+fetch day or together with the stale warning), comes before the prices
+warning when both apply and fits 320 px and 390 px screens; and that the warning names both
 dates when the last price date is two or more weekdays before the update (but
 not one), fits a 390 px screen and follows the stale warning when both apply;
 that a failed data request
@@ -538,7 +546,7 @@ Show all button and with every row), the Passing view and the All view with
 the Show all button at 320 px, the Passing and Excluded views at 390 px
 (in the phone column order), a search that
 matches nothing, filters and a search that leave no fund (with the button that
-clears them), stale data, prices that lag the update and a failed data
+clears them), stale data, a late update (at 1280, 390 and 320 px), prices that lag the update and a failed data
 request; and it tabs through
 every control on the page, with rows, with the Show all button and with the
 clear button showing, and
