@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { RULES } from "../site/filter.js";
 import { changesSummary, classifyFunds, membershipChanges } from "../site/changes.js";
 import { coverageText, priceWindowText } from "../site/coverage.js";
-import { istanbulDate, pricesBehindText } from "../site/freshness.js";
+import { istanbulDate, lateText, pricesBehindText } from "../site/freshness.js";
 import { ROW_LIMIT } from "../site/rowlimit.js";
 import { ruleCountsNote, ruleCountText } from "../site/rulecounts.js";
 import { formatSize } from "../site/size.js";
@@ -1405,6 +1405,100 @@ test.describe("stale data warning", () => {
     await open(page);
     await expect(page.locator("#stale")).toBeVisible();
     await expect(page.locator("#stale")).toContainText("Data may be out of date");
+  });
+});
+
+// Today's update not in by 11:00 Istanbul on a weekday (see isLate in
+// freshness.js). The edition is fetched on the last Friday on or before the
+// data's last price date, so its prices are not behind it.
+test.describe("late update note", () => {
+  const lastPrice = coverage.window.last;
+  let time = Date.parse(`${lastPrice}T00:00:00Z`);
+  while (new Date(time).getUTCDay() !== 5) time -= 24 * 60 * 60 * 1000;
+  const friday = new Date(time).toISOString().slice(0, 10);
+  const edition = fetchedOn(data, friday);
+  // An instant given as a day and an Istanbul time, e.g. ("2026-11-30", "11:05").
+  const at = (day, local) => new Date(`${day}T${local}:00+03:00`);
+  const monday = daysAfter(friday, 3);
+  const openAt = async (page, now) => {
+    await page.clock.setFixedTime(now);
+    await open(page);
+    await expect(page.locator("#updated")).toContainText("Updated");
+  };
+  const statusLate = "Today's update hasn't arrived yet, so these figures are from an earlier day.";
+
+  test.describe("with Friday's edition", () => {
+    test.use({ fundsData: edition });
+
+    test("is shown on Monday at 11:05, naming the edition", async ({ page }) => {
+      await openAt(page, at(monday, "11:05"));
+      const stale = page.locator("#stale");
+      await expect(stale).toBeVisible();
+      await expect(stale).toHaveText(lateText(edition.fetchedAt, at(monday, "11:05")));
+      await expect(stale).toHaveText(/^Today's update hasn't arrived yet: it normally lands around 10:15 Istanbul time\. /);
+      await expect(stale).not.toContainText("Data may be out of date");
+      await expect(page.locator("#status")).toContainText(statusLate);
+      await expect(page.locator("#status")).not.toContainText("may be out of date");
+    });
+
+    for (const [name, now] of [
+      ["on Monday at 10:59", at(monday, "10:59")],
+      ["on Saturday", at(daysAfter(friday, 1), "11:05")],
+      ["on Sunday", at(daysAfter(friday, 2), "18:00")],
+      ["on its own fetch day at 10:20", at(friday, "10:20")],
+      ["on its own fetch day at 23:59", at(friday, "23:59")],
+    ]) {
+      test(`is hidden ${name}`, async ({ page }) => {
+        await openAt(page, now);
+        await expect(page.locator("#stale")).toBeHidden();
+        await expect(page.locator("#status")).not.toContainText("hasn't arrived");
+      });
+    }
+
+    for (const width of [320, 390]) {
+      test(`wraps inside a ${width} px screen`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 800 });
+        await openAt(page, at(monday, "11:05"));
+        const box = await page.locator("#stale").boundingBox();
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      });
+    }
+  });
+
+  test.describe("with Thursday's edition", () => {
+    const thursday = new Date(time - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    test.use({ fundsData: fetchedOn(data, thursday) });
+
+    test("is not shown with the stale warning on Monday: only the stale warning is", async ({ page }) => {
+      // Thursday's edition seen on Monday: Friday's update was missed.
+      await openAt(page, at(monday, "11:05"));
+      const stale = page.locator("#stale");
+      await expect(stale).toBeVisible();
+      await expect(stale).toContainText("Data may be out of date");
+      await expect(stale).not.toContainText("hasn't arrived");
+      await expect(page.locator("#status")).not.toContainText("hasn't arrived");
+    });
+  });
+
+  test.describe("when the prices lag too", () => {
+    // Fetched a week after the last price date, so the prices are behind it.
+    const fetchDay = daysAfter(lastPrice, 7);
+    const lagging = fetchedOn(data, fetchDay);
+    const now = at(daysAfter(fetchDay, 1, { weekdays: true }), "11:05");
+    test.use({ fundsData: lagging });
+
+    test("says both in one line, the late note first", async ({ page }) => {
+      await openAt(page, now);
+      const stale = page.locator("#stale");
+      await expect(stale).toBeVisible();
+      await expect(stale).toHaveText(
+        `${lateText(lagging.fetchedAt, now)} ${pricesBehindText(lagging.fetchedAt, lastPrice)}`,
+      );
+      await expect(page.locator("#status")).toContainText(statusLate);
+      await expect(page.locator("#status")).toContainText("older than this update");
+    });
   });
 });
 

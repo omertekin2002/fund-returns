@@ -1,7 +1,15 @@
 // Run with: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isStale, istanbulDate, previousWeekday, pricesBehind, pricesBehindText } from "../site/freshness.js";
+import {
+  isLate,
+  isStale,
+  istanbulDate,
+  lateText,
+  previousWeekday,
+  pricesBehind,
+  pricesBehindText,
+} from "../site/freshness.js";
 
 // Istanbul is UTC+3 all year, so these UTC times are 10:15 Istanbul time.
 const THURSDAY = "2026-10-22T07:15:00Z";
@@ -113,4 +121,84 @@ test("a missing or invalid fetchedAt or last price date is not behind and does n
     assert.equal(pricesBehind(FRIDAY_FETCH, value), false, `last price date ${JSON.stringify(value)}`);
     assert.equal(pricesBehindText(FRIDAY_FETCH, value), null);
   }
+});
+
+// isLate: today's 10:15 update hasn't landed by 11:00 Istanbul time.
+const FRI_27 = fetched("2026-11-27T10:15:34"); // Friday
+const THU_26 = fetched("2026-11-26T10:15:30"); // Thursday
+
+test("Friday's update is late on Monday from 11:00, not at 10:59", () => {
+  assert.equal(isLate(FRI_27, at("2026-11-30T10:59:59")), false);
+  assert.equal(isLate(FRI_27, at("2026-11-30T11:00:00")), true);
+  assert.equal(isLate(FRI_27, at("2026-11-30T11:05:00")), true);
+  assert.equal(isLate(FRI_27, at("2026-11-30T23:59:00")), true);
+  assert.equal(isLate(FRI_27, at("2026-11-30T09:00:00")), false); // before the run
+});
+
+test("Thursday's update is late on Friday from 11:00", () => {
+  assert.equal(isLate(THU_26, at("2026-11-27T10:59:00")), false);
+  assert.equal(isLate(THU_26, at("2026-11-27T11:00:00")), true);
+});
+
+test("nothing is late at the weekend", () => {
+  for (const now of ["2026-11-28T11:05:00", "2026-11-28T23:00:00", "2026-11-29T12:00:00"]) {
+    assert.equal(isLate(FRI_27, at(now)), false, now);
+  }
+});
+
+test("an update fetched today is not late, whatever its price date", () => {
+  assert.equal(isLate(FRI_27, at("2026-11-27T10:20:00")), false);
+  assert.equal(isLate(FRI_27, at("2026-11-27T11:30:00")), false);
+  assert.equal(isLate(FRI_27, at("2026-11-27T23:59:00")), false);
+  // A holiday edition: fetched today, prices from the day before.
+  const holiday = fetched("2026-10-29T10:15:00");
+  assert.equal(pricesBehind(holiday, "2026-10-28"), false);
+  assert.equal(isLate(holiday, at("2026-10-29T15:00:00")), false);
+  // A late fallback run that landed after 11:00 is today's update too.
+  assert.equal(isLate(fetched("2026-11-30T17:40:00"), at("2026-11-30T18:00:00")), false);
+});
+
+test("a stale update is never late, so only the stale warning shows", () => {
+  // Thursday's update on Monday: Friday was missed.
+  assert.equal(isStale(THU_26, at("2026-11-30T11:05:00")), true);
+  assert.equal(isLate(THU_26, at("2026-11-30T11:05:00")), false);
+  assert.equal(lateText(THU_26, at("2026-11-30T11:05:00")), null);
+});
+
+test("late uses Istanbul days and times, not UTC ones", () => {
+  // Monday 08:05 UTC is 11:05 in Istanbul; 07:59 UTC is 10:59.
+  assert.equal(isLate(FRI_27, new Date("2026-11-30T08:05:00Z")), true);
+  assert.equal(isLate(FRI_27, new Date("2026-11-30T07:59:00Z")), false);
+  // A run at 22:30 UTC on Thursday is Friday 01:30 in Istanbul: it is Friday's
+  // edition, so not late on Friday, and late on Monday at 11:00.
+  assert.equal(isLate("2026-11-26T22:30:00Z", at("2026-11-27T11:30:00")), false);
+  assert.equal(isLate("2026-11-26T22:30:00Z", at("2026-11-30T11:00:00")), true);
+  // Thursday 20:59 UTC is still Thursday (23:59) in Istanbul: late on Friday.
+  assert.equal(isLate("2026-11-26T20:59:00Z", at("2026-11-27T11:30:00")), true);
+  // Monday 21:30 UTC is Tuesday 00:30 in Istanbul: Monday's update is not
+  // late before 11:00 on Tuesday.
+  assert.equal(isLate(fetched("2026-11-30T10:15:00"), new Date("2026-11-30T21:30:00Z")), false);
+  // Sunday 21:30 UTC is Monday 00:30 in Istanbul, a weekday but before 11:00.
+  assert.equal(isLate(FRI_27, new Date("2026-11-29T21:30:00Z")), false);
+  // Monday 20:59 UTC is still Monday (23:59) in Istanbul: late.
+  assert.equal(isLate(FRI_27, new Date("2026-11-30T20:59:00Z")), true);
+});
+
+test("the late note names the edition shown", () => {
+  assert.equal(
+    lateText(FRI_27, at("2026-11-30T11:05:00")),
+    "Today's update hasn't arrived yet: it normally lands around 10:15 Istanbul time. " +
+      "These figures are from the update on 27 Nov 2026, 10:15.",
+  );
+  assert.equal(lateText(FRI_27, at("2026-11-30T10:59:00")), null);
+  assert.doesNotMatch(lateText(FRI_27, at("2026-11-30T11:05:00")), /out of date/);
+});
+
+test("a missing or invalid fetchedAt or now is not late and does not throw", () => {
+  const now = at("2026-11-30T11:05:00");
+  for (const value of [undefined, null, "", "not a date", 42, {}, "2026-13-45T00:00:00Z"]) {
+    assert.equal(isLate(value, now), false, `fetchedAt ${JSON.stringify(value)}`);
+    assert.equal(lateText(value, now), null);
+  }
+  assert.equal(isLate(FRI_27, new Date("nope")), false);
 });

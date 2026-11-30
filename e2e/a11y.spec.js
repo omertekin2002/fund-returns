@@ -155,6 +155,26 @@ test.describe("axe when the prices lag the update", () => {
   });
 });
 
+// Friday's edition seen on Monday at 11:05 Istanbul time, so the page says
+// today's update hasn't arrived (see isLate in freshness.js).
+test.describe("axe when today's update is late", () => {
+  let time = Date.parse(`${coverage.window.last}T00:00:00Z`);
+  while (new Date(time).getUTCDay() !== 5) time -= 24 * 60 * 60 * 1000;
+  const friday = new Date(time).toISOString().slice(0, 10);
+  const edition = fetchedOn(data, friday);
+  test.use({ fundsData: edition });
+
+  for (const width of [1280, 390, 320]) {
+    test(`finds no violations with the note shown at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.clock.setFixedTime(new Date(`${daysAfter(friday, 3)}T11:05:00+03:00`));
+      await open(page);
+      await expect(page.locator("#stale")).toContainText("Today's update hasn't arrived yet");
+      await expectNoViolations(page);
+    });
+  }
+});
+
 // The other checks serve data in which some funds always pass (see
 // fixtures.js); this one a day when none does, with the committed previous
 // update, so the Passing view is empty and the summary lists funds that left.

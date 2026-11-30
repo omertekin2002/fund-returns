@@ -4,7 +4,7 @@ import { coverageText, dataCoverage, priceWindowText } from "./coverage.js";
 import { csvColumns, csvFileName, toCsv } from "./csv.js";
 import { emptyMessage, inView } from "./empty.js";
 import { RULES } from "./filter.js";
-import { isStale, pricesBehindText } from "./freshness.js";
+import { isStale, lateText, pricesBehindText } from "./freshness.js";
 import { cappedText, ROW_LIMIT, showAllText, visibleRows } from "./rowlimit.js";
 import { ruleCounts, ruleCountsNote, ruleCountText } from "./rulecounts.js";
 import { formatSize } from "./size.js";
@@ -499,6 +499,8 @@ async function init() {
     els.sticker.textContent = `${countFormat.format(passing)} funds pass`;
     const fetchedAt = formatFetchedAt(data.fetchedAt);
     const stale = isStale(data.fetchedAt);
+    // Today's update hasn't landed by LATE_AFTER; never together with stale.
+    const late = lateText(data.fetchedAt);
     els.updated.textContent = fetchedAt ? `Updated ${fetchedAt}` : "Update time unknown";
     els.updated.title = "Istanbul time";
     // Counted over every fund, so they don't follow the view, filters or search.
@@ -514,11 +516,12 @@ async function init() {
       "funds traded on TEFAS are checked against six rules. " +
       `${countFormat.format(passing)} pass all six and are listed above.` +
       (stale ? " The latest daily update is missing, so these figures may be out of date." : "") +
+      (late ? " Today's update hasn't arrived yet, so these figures are from an earlier day." : "") +
       (behind
         ? " The latest TEFAS prices are older than this update, so the Sharpe ratios and price lines stop at an earlier day."
         : "");
-    // A stale update and lagging prices are separate problems, so when both
-    // apply the warning says both, the stale one first.
+    // A stale or late update and lagging prices are separate problems, so when
+    // both apply the warning says both, the update one first.
     const warnings = [];
     if (stale) {
       warnings.push(
@@ -527,6 +530,7 @@ async function init() {
           : "Data may be out of date: the time of the last update is unknown.",
       );
     }
+    if (late) warnings.push(late);
     if (behind) warnings.push(behind);
     if (warnings.length > 0) {
       els.stale.textContent = warnings.join(" ");
