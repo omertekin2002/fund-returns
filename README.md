@@ -292,7 +292,15 @@ The button is disabled until the data has loaded, and while no fund matches.
   history of every update; `previous.json` is the same content as an earlier
   `funds.json`, so git stores it only once), and
   deploys `site/` to GitHub Pages. cron-job.org starts it at 10:15 Istanbul
-  time on weekdays (see [Daily trigger](#daily-trigger-cron-joborg)). Its own
+  time on weekdays (see [Daily trigger](#daily-trigger-cron-joborg)). If that
+  run's fetch fails or is refused, it tries again 10 minutes after the failed
+  try ends, up to three tries in all, and starts no try after 10:45 Istanbul
+  time, so that a short TEFAS outage still gives the day its edition before
+  the page's 11:00 note ([`scripts/fetch_retry.py`](scripts/fetch_retry.py)
+  makes that decision and writes a line in the run's summary when a later try
+  succeeds or every try fails). Runs started by hand try again by the same
+  rule, so one started before 10:45 may wait up to about 20 minutes before it
+  fails; one started later tries once. Its own
   GitHub schedule (12:37 Istanbul time, Monday to Friday) is a fallback: it
   fetches that day's data if it isn't in the repository yet, usually a few
   hours late, and does nothing if it is in and the live site serves it. If
@@ -416,9 +424,14 @@ pause the cron-job.org job on purpose, close the issue by hand.
 
 [`scripts/fetch_funds.py`](scripts/fetch_funds.py) refuses a TEFAS response
 that looks wrong (see [How it works](#how-it-works)) and fails the run
-without writing anything, so the site keeps serving the last good edition. A
-failed 10:15 run alone doesn't raise an alert: the 12:37 fallback fetches
-again, and a short TEFAS outage usually ends by then. When the fallback's
+without writing anything, so the site keeps serving the last good edition.
+The 10:15 run then tries again 10 minutes later, up to three tries in all,
+none starting after 10:45 Istanbul time (see [How it works](#how-it-works));
+a later try that succeeds gives the day its edition as usual, and the run's
+summary quotes the first try's error. Only when every try fails is the day
+left to the 12:37 fallback, which GitHub usually starts hours late and which
+fetches once. A failed 10:15 run alone doesn't raise an alert: the fallback
+fetches again, and a TEFAS outage usually ends by then. When the fallback's
 fetch fails too, the day has no new edition, and the workflow's
 `update-alert` job opens an issue titled **⚠️ No fund data update on
 YYYY-MM-DD** with the label `update-failed`. It mentions the owner, quotes
