@@ -2,7 +2,7 @@
 // with the same modules site/app.js uses, so the specs keep passing when the
 // daily update changes the counts.
 import { existsSync, readFileSync } from "node:fs";
-import { classifyFunds, membershipChanges } from "../site/changes.js";
+import { changesSummary, classifyFunds, membershipChanges, periodChangeText } from "../site/changes.js";
 import { dataCoverage } from "../site/coverage.js";
 import { RULES } from "../site/filter.js";
 import { returnPeriods } from "../site/returnperiod.js";
@@ -101,6 +101,42 @@ export function previousData({ leftLast = false } = {}) {
   };
   const changes = membershipChanges(funds, classifyFunds(previous.funds));
   return { previous, changes, enteredCodes, leftCodes, goneCode: goneFund.code, newCode };
+}
+
+// The change summary the page shows when it serves fundsData and the previous
+// update `previous` (a parsed previous.json) has the given changes: the
+// counts, then the sentence on TEFAS's 1M period when its length changed by
+// 2 days or more (see periodChangeText).
+export function expectedSummary(fundsData, previous, changes) {
+  const periodChange = periodChangeText(
+    returnPeriods(fundsData.funds, fundsData.priceDates),
+    returnPeriods(previous.funds, previous.priceDates),
+    previous.fetchedAt,
+  );
+  return changesSummary(changes, previous.fetchedAt) + (periodChange ? ` ${periodChange}` : "");
+}
+
+// `previous` with every fund's 1M return worked out from its prices from the
+// first price date at least `days` calendar days before the last one, rounded
+// as TEFAS rounds it, so the previous update's 1M period is that much longer
+// than the served data's (normally 28 to 31 days). Funds without a price on
+// either date lose their 1M return. The changes are worked out again, as the
+// page does.
+export function withLongPeriod(previous, days = 40) {
+  const dates = previous.priceDates;
+  const end = Date.parse(`${dates.at(-1)}T00:00:00Z`);
+  const start = dates.findLastIndex((date) => end - Date.parse(`${date}T00:00:00Z`) >= days * 24 * 60 * 60 * 1000);
+  const isPrice = (value) => typeof value === "number" && value > 0;
+  const longer = {
+    ...previous,
+    funds: previous.funds.map((raw) => {
+      const first = raw.prices?.[start];
+      const last = raw.prices?.at(-1);
+      const r = isPrice(first) && isPrice(last) ? Math.round((last / first - 1) * 1e6) / 1e4 : null;
+      return { ...raw, returns: { ...raw.returns, "1m": r } };
+    }),
+  };
+  return { previous: longer, changes: membershipChanges(funds, classifyFunds(longer.funds)) };
 }
 
 // The data with its fetchedAt moved to 10:15 Istanbul time on `day`

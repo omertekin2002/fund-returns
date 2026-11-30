@@ -1,4 +1,4 @@
-import { changesSummaryParts, classifyFunds, membershipChanges } from "./changes.js";
+import { changesSummaryParts, classifyFunds, membershipChanges, periodChangeText } from "./changes.js";
 import { COLUMNS, columnsFor, PHONE_QUERY } from "./columns.js";
 import { coverageText, dataCoverage, priceWindowText } from "./coverage.js";
 import { csvColumns, csvFileName, toCsv } from "./csv.js";
@@ -22,6 +22,9 @@ const state = {
   // What the warnings are worked out from, once the data has loaded: the
   // summary's opening sentences and the last TEFAS price date.
   freshness: null,
+  // The dates TEFAS's 1M and 3M returns cover (see returnperiod.js), once the
+  // data has loaded, for the rail and the change summary.
+  periods: null,
   // When the page last loaded or checked data/funds.json (Date.now()), for
   // the re-check throttle (see refresh.js).
   lastCheck: null,
@@ -524,8 +527,8 @@ async function init() {
     els.priceDates.textContent = priceWindowText(coverage.window);
     els.priceDates.title = "The first and last day with TEFAS prices in the data";
     // The dates TEFAS's 1M and 3M returns cover, worked out from the prices.
-    const periods = returnPeriods(data.funds, data.priceDates);
-    els.coverage.textContent = `${returnPeriodsText(periods)} ${coverageText(coverage.counts)}`;
+    state.periods = returnPeriods(data.funds, data.priceDates);
+    els.coverage.textContent = `${returnPeriodsText(state.periods)} ${coverageText(coverage.counts)}`;
     els.coverage.hidden = false;
     state.freshness = {
       summary:
@@ -617,6 +620,7 @@ function changeLink({ text, changed }) {
 async function loadChanges() {
   let changes;
   let previousFetchedAt;
+  let periodChange;
   try {
     const response = await fetch("data/previous.json", { cache: "no-cache" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -624,6 +628,13 @@ async function loadChanges() {
     if (!Array.isArray(previous?.funds)) throw new Error("no funds");
     changes = membershipChanges(state.funds, classifyFunds(previous.funds));
     previousFetchedAt = previous.fetchedAt;
+    // Whether TEFAS's 1M period is much shorter or longer than then, which
+    // moves funds across the 1M rule though their prices didn't.
+    periodChange = periodChangeText(
+      state.periods,
+      returnPeriods(previous.funds, previous.priceDates),
+      previousFetchedAt,
+    );
   } catch {
     if (state.changed) {
       state.changed = DEFAULT_STATE.changed;
@@ -639,6 +650,7 @@ async function loadChanges() {
     ...changesSummaryParts(changes, previousFetchedAt).map((part) =>
       typeof part === "string" ? part : changeLink(part),
     ),
+    ...(periodChange ? [` ${periodChange}`] : []),
   );
   els.changes.hidden = false;
   els.changeFilter.value = state.changed;

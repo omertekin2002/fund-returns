@@ -4,7 +4,18 @@
 // Run with: npm run test:e2e (or npx playwright test e2e/a11y.spec.js)
 import { test, expect } from "./fixtures.js";
 import AxeBuilder from "@axe-core/playwright";
-import { committedData, coverage, data, daysAfter, fetchedOn, formatCount, passing, previousData } from "./expected.js";
+import {
+  committedData,
+  coverage,
+  data,
+  daysAfter,
+  fetchedOn,
+  formatCount,
+  passing,
+  periods,
+  previousData,
+  withLongPeriod,
+} from "./expected.js";
 import { ROW_LIMIT } from "../site/rowlimit.js";
 import { withoutPassingFunds } from "../tests/fund-fixtures.mjs";
 
@@ -94,6 +105,18 @@ test.describe("axe finds no WCAG 2.1 A/AA violations", () => {
   test("in the Passing view at 320 px", async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 640 });
     await openWithChanges(page);
+    await expectNoViolations(page);
+  });
+
+  // With the summary's sentence on a 1M period much shorter than at the
+  // previous update (see withLongPeriod).
+  test("in the Passing view at 320 px, with the 1M period sentence", async ({ page }) => {
+    test.skip(!periods["1m"], "the served data's 1M period can't be dated");
+    const { previous } = withLongPeriod(previousData().previous);
+    await page.route("**/data/previous.json", (route) => route.fulfill({ json: previous }));
+    await page.setViewportSize({ width: 320, height: 640 });
+    await open(page);
+    await expect(page.locator("#changes")).toContainText("TEFAS's 1M returns now cover");
     await expectNoViolations(page);
   });
 

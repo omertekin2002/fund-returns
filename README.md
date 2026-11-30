@@ -143,6 +143,20 @@ longer in the data: OLD.".
   removed. Until `previous.json` has loaded, the table shows every fund and
   the change filter stays hidden.
 
+TEFAS's 1M returns don't cover the same number of days from one update to the
+next (see [Coverage](#coverage)), so funds can cross the 1M rule because the
+period got shorter or longer, not because their prices moved. When the 1M
+period is 2 or more days shorter or longer than at the previous update, the
+summary ends with a sentence saying so, e.g. "TEFAS's 1M returns now cover 28
+days against 31 on 27 Nov 2026, so they span 3 fewer days." The length moves
+by 1 day on many days as the calendar drifts, so the sentence would be noise
+then; 2 or more days (when the earlier month's day falls on a weekend) is
+about 0.2 points of a 3% month, the size of the 1M rule's margin. Both
+updates' periods are worked out the same way as in the panel below the table;
+when either can't be dated (or `previous.json` has no `priceDates`), there is
+no sentence. The 3M period is left out: its length only moves between 91 and
+92 days.
+
 ## Coverage
 
 Next to the update time, the banner names the price dates the data holds:
@@ -159,7 +173,10 @@ days) and its 3M returns 31 Aug – 30 Nov 2026. Longer periods carry no date."
 The 1M period's length
 changes from day to day (31 days on one day, 28 the next when the earlier
 month's day falls on a weekend), and with it every fund's 1M return, so a
-fund can leave the passing list though its price didn't fall. The dates are
+fund can leave the passing list though its price didn't fall. On such days
+the change summary says how much shorter or longer the period is than at
+the previous update (see
+[Changes since the last update](#changes-since-the-last-update)). The dates are
 worked out in the browser by [`site/returnperiod.js`](site/returnperiod.js):
 
 - A period ends on the last price date. For each fund with that return and a
@@ -560,7 +577,10 @@ not one), fits a 390 px screen and follows the stale warning when both apply;
 that a failed data request
 shows an error; and that the changes summary and the `NEW` / `LEFT` badges
 match what `changes.js` works out from a `previous.json` fixture with known
-changes (and from the committed one), fit a 320 px screen, and are left out
+changes (and from the committed one), end with the sentence on the 1M
+period when it is 2 or more days shorter than at the previous update (on a
+fixture whose previous 1M returns run over 40 days, and on the committed data
+when it calls for it) as text after the links, fit a 320 px screen, and are left out
 without errors when `previous.json` is missing or broken; that the change
 filter and the summary's links show exactly the funds that entered or left
 in the view that lists them (the filter combining with the other filters, the
@@ -589,7 +609,8 @@ rules that keep all content inside landmarks under one `<main>`, and expects
 no violations in the Passing, Excluded and All views at 1280 px (with the
 changes summary and badges, and in the Excluded and All views both with the
 Show all button and with every row), the Passing view and the All view with
-the Show all button at 320 px, the Passing and Excluded views at 390 px
+the Show all button at 320 px, the Passing view at 320 px with the summary's
+1M period sentence, the Passing and Excluded views at 390 px
 (in the phone column order), a search that
 matches nothing, filters and a search that leave no fund (with the button that
 clears them), stale data, a late update (at 1280, 390 and 320 px), prices that lag the update and a failed data
