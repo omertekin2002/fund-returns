@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  freshnessNotes,
   isLate,
   isStale,
   istanbulDate,
@@ -201,4 +202,54 @@ test("a missing or invalid fetchedAt or now is not late and does not throw", () 
     assert.equal(lateText(value, now), null);
   }
   assert.equal(isLate(FRI_27, new Date("nope")), false);
+});
+
+// freshnessNotes: the summary sentences and the warning line, worked out at
+// load and again when an open page comes back into view.
+const STATUS_STALE = " The latest daily update is missing, so these figures may be out of date.";
+const STATUS_LATE = " Today's update hasn't arrived yet, so these figures are from an earlier day.";
+const STATUS_BEHIND =
+  " The latest TEFAS prices are older than this update, so the Sharpe ratios and price lines stop at an earlier day.";
+
+test("freshnessNotes says nothing for a fresh update with current prices", () => {
+  assert.deepEqual(freshnessNotes(FRI_27, "2026-11-27", at("2026-11-27T10:20:00")), { status: "", warning: null });
+  // Friday's edition over the weekend and on Monday before 11:00.
+  assert.deepEqual(freshnessNotes(FRI_27, "2026-11-27", at("2026-11-30T10:59:00")), { status: "", warning: null });
+});
+
+test("freshnessNotes turns late on Monday at 11:00 with Friday's edition", () => {
+  const now = at("2026-11-30T11:05:00");
+  assert.deepEqual(freshnessNotes(FRI_27, "2026-11-27", now), {
+    status: STATUS_LATE,
+    warning: lateText(FRI_27, now),
+  });
+});
+
+test("freshnessNotes turns stale, not late, once a whole weekday has gone by", () => {
+  const { status, warning } = freshnessNotes(FRI_27, "2026-11-27", at("2026-12-01T11:05:00"));
+  assert.equal(status, STATUS_STALE);
+  assert.equal(
+    warning,
+    "Data may be out of date: last updated 27 Nov 2026, 10:15 Istanbul time. The daily update has not run since.",
+  );
+});
+
+test("freshnessNotes says the update time is unknown for an unreadable fetchedAt", () => {
+  for (const value of [undefined, null, "", "not a date"]) {
+    assert.deepEqual(freshnessNotes(value, "2026-11-27", at("2026-11-27T10:20:00")), {
+      status: STATUS_STALE,
+      warning: "Data may be out of date: the time of the last update is unknown.",
+    });
+  }
+});
+
+test("freshnessNotes says both when the prices lag too, the update first", () => {
+  const now = at("2026-11-30T11:05:00");
+  assert.deepEqual(freshnessNotes(FRI_27, "2026-11-20", now), {
+    status: STATUS_LATE + STATUS_BEHIND,
+    warning: `${lateText(FRI_27, now)} ${pricesBehindText(FRI_27, "2026-11-20")}`,
+  });
+  const stale = freshnessNotes(FRI_27, "2026-11-20", at("2026-12-02T09:00:00"));
+  assert.equal(stale.status, STATUS_STALE + STATUS_BEHIND);
+  assert.match(stale.warning, /^Data may be out of date: .* The daily update has not run since\. TEFAS prices end on /);
 });
