@@ -2,11 +2,11 @@
 import { test, expect } from "./fixtures.js";
 import { readFile } from "node:fs/promises";
 import { RULES } from "../site/filter.js";
-import { changesSummary, classifyFunds, membershipChanges } from "../site/changes.js";
+import { changesSummaryParts, classifyFunds, membershipChanges } from "../site/changes.js";
 import { coverageText, dataCoverage, priceWindowText } from "../site/coverage.js";
 import { istanbulDate, lateText, pricesBehindText } from "../site/freshness.js";
 import { ROW_LIMIT } from "../site/rowlimit.js";
-import { returnPeriodsText } from "../site/returnperiod.js";
+import { returnPeriods, returnPeriodsText } from "../site/returnperiod.js";
 import { ruleCountsNote, ruleCountText } from "../site/rulecounts.js";
 import { formatSize } from "../site/size.js";
 import {
@@ -23,6 +23,7 @@ import {
   data,
   daysAfter,
   excluded,
+  expectedSummary,
   fetchedOn,
   filtered,
   formatCount,
@@ -34,6 +35,7 @@ import {
   previousData,
   ruleCounts,
   umbrellas,
+  withLongPeriod,
 } from "./expected.js";
 
 const rows = (page) => page.locator("#funds tbody tr");
@@ -1842,15 +1844,15 @@ test.describe("changes since the previous update", () => {
   // The codes of the table's rows, sorted as changes.js sorts them.
   const rowCodes = async (page) =>
     (await page.locator("#funds tbody td.col-code a").allTextContents()).sort((a, b) => a.localeCompare(b, "tr"));
-  // Opens the All view and expects the summary of `changes` (since the
-  // previous update fetched at previousFetchedAt) and one NEW badge per fund
+  // Opens the All view and expects the summary of `changes` since the
+  // previous update `previousData` (see expectedSummary) and one NEW badge per fund
   // that entered and one LEFT badge per fund that left and is still in the
   // data. It counts with every row shown: the All view lists only the first
   // ROW_LIMIT rows at first, and the funds that left often rank below them.
-  async function expectSummaryAndBadges(page, changes, previousFetchedAt) {
+  async function expectSummaryAndBadges(page, changes, previousData) {
     const listed = changes.left.filter((code) => !changes.gone.includes(code));
     await open(page, "?view=all");
-    await expect(summary(page)).toHaveText(changesSummary(changes, previousFetchedAt));
+    await expect(summary(page)).toHaveText(expectedSummary(data, previousData, changes));
     await showEveryRow(page, funds.length);
     await expect(badges(page, "NEW")).toHaveCount(changes.entered.length);
     expect(await badgeCodes(page, "NEW")).toEqual(changes.entered);
@@ -1967,7 +1969,7 @@ test.describe("changes since the previous update", () => {
       await expectCounts(page, { passing: 0, excluded: stillListed.length });
       await expectGlobalSummary(page);
       // The summary still counts and lists every change, gone funds included.
-      await expect(summary(page)).toHaveText(changesSummary(changes, previous.fetchedAt));
+      await expect(summary(page)).toHaveText(expectedSummary(data, previous, changes));
       expect(params(page)).toEqual({ view: "excluded", changed: "left" });
       expect(errors).toEqual([]);
     });
@@ -2151,7 +2153,7 @@ test.describe("changes since the previous update", () => {
   test("the summary and badges match the committed previous update", async ({ page }) => {
     test.skip(!committedPrevious, "no data/previous.json committed yet");
     const committed = membershipChanges(funds, classifyFunds(committedPrevious.funds));
-    await expectSummaryAndBadges(page, committed, committedPrevious.fetchedAt);
+    await expectSummaryAndBadges(page, committed, committedPrevious);
   });
 
   // The same check on a day when the funds that left rank past the All
@@ -2176,7 +2178,64 @@ test.describe("changes since the previous update", () => {
     });
 
     test("the summary and badges count them once every row is shown", async ({ page }) => {
-      await expectSummaryAndBadges(page, low.changes, low.previous.fetchedAt);
+      await expectSummaryAndBadges(page, low.changes, low.previous);
+    });
+  });
+
+  // A day when TEFAS's 1M period is much shorter than at the previous update
+  // (as when it went from 31 days to 28), whatever the committed data's
+  // periods are: the summary ends with a sentence saying so.
+  test.describe("with a much longer 1M period at the previous update", () => {
+    const long = withLongPeriod(previous);
+    const previousMonth = returnPeriods(long.previous.funds, long.previous.priceDates)["1m"];
+    const links = changesSummaryParts(long.changes, long.previous.fetchedAt).filter((part) => typeof part !== "string");
+
+    test.beforeEach(async ({ page }) => {
+      test.skip(!periods["1m"], "the served data's 1M period can't be dated");
+      await page.route("**/data/previous.json", (route) => route.fulfill({ json: long.previous }));
+    });
+
+    test("the fixture's previous 1M period is dated and at least 2 days longer", () => {
+      expect(previousMonth).not.toBeNull();
+      expect(previousMonth.days - periods["1m"].days).toBeGreaterThanOrEqual(2);
+    });
+
+    test("the summary ends with the period sentence, as plain text after the links", async ({ page }) => {
+      const errors = collectErrors(page);
+      const date = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Istanbul", dateStyle: "medium" }).format(
+        new Date(long.previous.fetchedAt),
+      );
+      const fewer = previousMonth.days - periods["1m"].days;
+      await open(page);
+      await expect(summary(page)).toHaveText(expectedSummary(data, long.previous, long.changes));
+      await expect(summary(page)).toHaveText(
+        new RegExp(
+          `\\. TEFAS's 1M returns now cover ${periods["1m"].days} days against ${previousMonth.days} on ${date}, ` +
+            `so they span ${fewer} fewer days\\.$`,
+        ),
+      );
+      // Only the counts are links; the sentence is text.
+      await expect(summary(page).locator("a")).toHaveCount(links.length);
+      await expect(summary(page).locator("a").last()).not.toContainText("TEFAS");
+      expect(errors).toEqual([]);
+    });
+
+    test("the summary's links still apply their filter", async ({ page }) => {
+      test.skip(links.length === 0, "no fund entered or left");
+      await open(page);
+      const link = links.at(-1);
+      await summary(page).getByRole("link", { name: link.text }).click();
+      await expect(changeFilter(page)).toHaveValue(link.changed);
+      expect(params(page).changed).toBe(link.changed);
+    });
+
+    test("the summary fits a 320 px screen", async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 800 });
+      await open(page);
+      await expect(summary(page)).toContainText("fewer days.");
+      const box = await summary(page).boundingBox();
+      expect(box.x + box.width).toBeLessThanOrEqual(320);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
     });
   });
 
@@ -2684,7 +2743,9 @@ test.describe("whatever the day's data", () => {
         // The committed previous update, compared with this data.
         if (committedPrevious) {
           const changes = membershipChanges(all, classifyFunds(committedPrevious.funds));
-          await expect(page.locator("#changes")).toHaveText(changesSummary(changes, committedPrevious.fetchedAt));
+          await expect(page.locator("#changes")).toHaveText(
+            expectedSummary(fundsData ?? committedData, committedPrevious, changes),
+          );
           await page.locator('[data-view="all"]').click();
           await showEveryRow(page, all.length);
           await expect(page.locator("#funds tbody td.col-code .badge", { hasText: "NEW" })).toHaveCount(

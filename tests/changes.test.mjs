@@ -6,8 +6,11 @@ import {
   changesSummaryParts,
   classifyFunds,
   membershipChanges,
+  PERIOD_CHANGE_DAYS,
+  periodChangeText,
   previousDate,
 } from "../site/changes.js";
+import { returnPeriods } from "../site/returnperiod.js";
 import { RISK_FREE_UMBRELLA } from "../site/sharpe.js";
 
 const PASSING_RETURNS = { "1m": 5, "3m": 15, "6m": 30, "1y": 60, ytd: 40, "3y": 200, "5y": null };
@@ -218,4 +221,80 @@ test("previousDate rejects impossible calendar dates without rejecting leap days
   }
   assert.equal(previousDate("2024-02-29T07:15:00Z"), "29 Feb 2024");
   assert.equal(previousDate("2024-02-29T23:30:00-03:00"), "1 Mar 2024");
+});
+
+// returnPeriods-shaped results whose 1M period starts `days` before the end
+// (and an undated 3M period, which periodChangeText ignores).
+const periodsOf = (days, end = "2026-11-30") => {
+  if (days === null) return { "1m": null, "3m": null };
+  const start = new Date(Date.parse(`${end}T00:00:00Z`) - days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  return { "1m": { start, end, days }, "3m": null };
+};
+const PREVIOUS_AT = "2026-11-27T07:15:00Z";
+
+test("the period sentence says when TEFAS's 1M period is shorter than at the previous update", () => {
+  assert.equal(
+    periodChangeText(periodsOf(28), periodsOf(31, "2026-11-27"), PREVIOUS_AT),
+    "TEFAS's 1M returns now cover 28 days against 31 on 27 Nov 2026, so they span 3 fewer days.",
+  );
+});
+
+test("the period sentence says when TEFAS's 1M period is longer", () => {
+  assert.equal(
+    periodChangeText(periodsOf(31), periodsOf(29, "2026-11-27"), PREVIOUS_AT),
+    "TEFAS's 1M returns now cover 31 days against 29 on 27 Nov 2026, so they span 2 more days.",
+  );
+});
+
+test("there is no period sentence when the 1M lengths differ by less than 2 days", () => {
+  assert.equal(PERIOD_CHANGE_DAYS, 2);
+  for (const [now, before] of [
+    [30, 31],
+    [31, 30],
+    [31, 31],
+    [28, 28],
+  ]) {
+    assert.equal(periodChangeText(periodsOf(now), periodsOf(before), PREVIOUS_AT), null, `${now} vs ${before}`);
+  }
+});
+
+test("there is no period sentence when either 1M period isn't dated", () => {
+  for (const [current, previous] of [
+    [periodsOf(28), periodsOf(null)],
+    [periodsOf(null), periodsOf(31)],
+    [periodsOf(null), periodsOf(null)],
+    [periodsOf(28), null],
+    [null, periodsOf(31)],
+    [periodsOf(28), {}],
+  ]) {
+    assert.equal(periodChangeText(current, previous, PREVIOUS_AT), null);
+  }
+});
+
+test("a previous update without price dates gives no period sentence", () => {
+  // returnPeriods leaves every horizon undated without valid priceDates.
+  const previous = returnPeriods([fund("AAA")], undefined);
+  assert.equal(periodChangeText(periodsOf(28), previous, PREVIOUS_AT), null);
+});
+
+test("the period sentence works without a valid previous update time", () => {
+  for (const at of [undefined, null, "", "not a date", "2026-02-30T07:15:00Z"]) {
+    assert.equal(
+      periodChangeText(periodsOf(28), periodsOf(31), at),
+      "TEFAS's 1M returns now cover 28 days against 31 at the previous update, so they span 3 fewer days.",
+    );
+  }
+});
+
+test("the period sentence counts single days in the singular", () => {
+  // The 2-day threshold rules out a 1-day difference; a lower one shows the wording.
+  assert.equal(
+    periodChangeText(periodsOf(30), periodsOf(31), PREVIOUS_AT, 1),
+    "TEFAS's 1M returns now cover 30 days against 31 on 27 Nov 2026, so they span 1 fewer day.",
+  );
+  assert.equal(
+    periodChangeText(periodsOf(1), periodsOf(3), PREVIOUS_AT),
+    "TEFAS's 1M returns now cover 1 day against 3 on 27 Nov 2026, so they span 2 fewer days.",
+  );
+  assert.match(periodChangeText(periodsOf(31), periodsOf(30), PREVIOUS_AT, 1), /span 1 more day\.$/);
 });
