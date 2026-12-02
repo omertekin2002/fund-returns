@@ -1,6 +1,7 @@
 // What the daily edition covers: the price dates in the data file and how many
 // funds lack a 1M return, a Sharpe ratio or a risk level. TEFAS gives no date
-// for the period returns, so only the price dates are named.
+// for the period returns; returnperiod.js works out the 1M and 3M ones from
+// the prices.
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -48,15 +49,20 @@ export function dataCoverage(data, funds) {
 // dates unknown" without a window.
 export function priceWindowText(window) {
   if (!window) return "Price dates unknown";
-  const first = new Date(`${window.first}T00:00:00Z`);
-  const last = new Date(`${window.last}T00:00:00Z`);
-  let range;
-  if (window.first === window.last) range = fullFormat.format(last);
-  else if (window.first.slice(0, 4) === window.last.slice(0, 4)) {
-    range = `${dayMonthFormat.format(first)} – ${fullFormat.format(last)}`;
-  } else range = `${fullFormat.format(first)} – ${fullFormat.format(last)}`;
   const days = `${countFormat.format(window.count)} ${window.count === 1 ? "day" : "days"}`;
-  return `Prices ${range} (${days})`;
+  return `Prices ${dateRange(window.first, window.last)} (${days})`;
+}
+
+// Two "YYYY-MM-DD" dates as a range, e.g. "2 Oct – 30 Oct 2026", "15 Dec 2025
+// – 9 Jan 2026", or "30 Oct 2026" when they are the same day.
+export function dateRange(firstDay, lastDay) {
+  const first = new Date(`${firstDay}T00:00:00Z`);
+  const last = new Date(`${lastDay}T00:00:00Z`);
+  if (firstDay === lastDay) return fullFormat.format(last);
+  if (firstDay.slice(0, 4) === lastDay.slice(0, 4)) {
+    return `${dayMonthFormat.format(first)} – ${fullFormat.format(last)}`;
+  }
+  return `${fullFormat.format(first)} – ${fullFormat.format(last)}`;
 }
 
 // "a, b and c"

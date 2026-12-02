@@ -22,6 +22,12 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # A fetch takes 2-3 minutes; a failing one up to ~6-8 (fetch_json's four
+    # attempts at one request). Three tries and the two 10-minute waits
+    # between them (see "Fetch fund returns from TEFAS") stay under 45
+    # minutes, leaving room for the commit and the deploy-source step, and a
+    # hung step can't hold the pages concurrency group for GitHub's 6 hours.
+    timeout-minutes: 60
     permissions:
       contents: write # commit the refreshed data file
       actions: read # list the test runs (see "Choose the code to deploy")
@@ -104,14 +110,18 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # The output also goes to a file, so that a refused or failed fetch's
-      # error can be quoted in the update-alert job's issue.
+      # error can be quoted in the update-alert job's issue. On dispatch runs
+      # (the 10:15 trigger and manual runs) scripts/fetch_retry.py tries a
+      # failed fetch again 10 minutes later, up to 3 tries and none starting
+      # after 10:45 Istanbul; fetch.log keeps the last try's output. The
+      # fallback schedule fetches once, as before.
       - name: Fetch fund returns from TEFAS
         id: fetch
         if: github.event_name == 'workflow_dispatch' || steps.today.outputs.action == 'fetch'
         run: |
-          set -o pipefail
-          python3 -u scripts/fetch_funds.py site/data/funds.json 2>&1 \
-            | tee "$RUNNER_TEMP/fetch.log"
+          python3 -u scripts/fetch_retry.py --event "$GITHUB_EVENT_NAME" \
+            --log "$RUNNER_TEMP/fetch.log" --summary "$GITHUB_STEP_SUMMARY" \
+            -- python3 -u scripts/fetch_funds.py site/data/funds.json
 
       - name: Keep the fetch error for the alert
         id: fetch_error

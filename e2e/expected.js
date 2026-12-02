@@ -2,9 +2,10 @@
 // with the same modules site/app.js uses, so the specs keep passing when the
 // daily update changes the counts.
 import { existsSync, readFileSync } from "node:fs";
-import { classifyFunds, membershipChanges } from "../site/changes.js";
+import { changesSummary, classifyFunds, membershipChanges, periodChangeText } from "../site/changes.js";
 import { dataCoverage } from "../site/coverage.js";
 import { RULES } from "../site/filter.js";
+import { returnPeriods } from "../site/returnperiod.js";
 import { RISK_FREE_UMBRELLA } from "../site/sharpe.js";
 import { recentCount, recentPrices, sparkline } from "../site/sparkline.js";
 import { withPassingFunds, withSizes } from "../tests/fund-fixtures.mjs";
@@ -34,6 +35,10 @@ export const hasTrend = new Map(
 // The price window and the counts of funds without a 1M return, a Sharpe
 // ratio or a risk level, over every fund.
 export const coverage = dataCoverage(data, funds);
+
+// The dates TEFAS's 1M and 3M returns cover, worked out from the served
+// data's prices.
+export const periods = returnPeriods(data.funds, data.priceDates);
 
 export const passing = funds.filter((f) => !f.reason);
 export const excluded = funds.filter((f) => f.reason);
@@ -66,10 +71,15 @@ export function filtered({ type = "", risk = "" } = {}) {
 // gone), and another passing fund was not in the data yet (so it entered by
 // appearing). Money market funds are left alone so the risk-free return is the
 // same. The expected changes are worked out with changes.js, as the page does.
-export function previousData() {
+// With `leftLast`, the two funds that left are the excluded funds with the
+// lowest (or no) 1M return, so they sort last in the All view's default order
+// (1M, highest first, missing last), far past its first ROW_LIMIT rows, as
+// on a day when the funds that left fell hard.
+export function previousData({ leftLast = false } = {}) {
   const enteredCodes = passing.slice(0, 2).map((f) => f.code);
-  const leftCodes = excluded
-    .filter((f) => f.umbrella !== RISK_FREE_UMBRELLA)
+  const candidates = excluded.filter((f) => f.umbrella !== RISK_FREE_UMBRELLA);
+  const oneMonth = (f) => f.returns?.["1m"] ?? -Infinity;
+  const leftCodes = (leftLast ? [...candidates].sort((a, b) => oneMonth(a) - oneMonth(b)) : candidates)
     .slice(0, 2)
     .map((f) => f.code);
   const donor = data.funds.find((f) => f.code === passing.find((p) => p.umbrella !== RISK_FREE_UMBRELLA).code);
@@ -91,6 +101,42 @@ export function previousData() {
   };
   const changes = membershipChanges(funds, classifyFunds(previous.funds));
   return { previous, changes, enteredCodes, leftCodes, goneCode: goneFund.code, newCode };
+}
+
+// The change summary the page shows when it serves fundsData and the previous
+// update `previous` (a parsed previous.json) has the given changes: the
+// counts, then the sentence on TEFAS's 1M period when its length changed by
+// 2 days or more (see periodChangeText).
+export function expectedSummary(fundsData, previous, changes) {
+  const periodChange = periodChangeText(
+    returnPeriods(fundsData.funds, fundsData.priceDates),
+    returnPeriods(previous.funds, previous.priceDates),
+    previous.fetchedAt,
+  );
+  return changesSummary(changes, previous.fetchedAt) + (periodChange ? ` ${periodChange}` : "");
+}
+
+// `previous` with every fund's 1M return worked out from its prices from the
+// first price date at least `days` calendar days before the last one, rounded
+// as TEFAS rounds it, so the previous update's 1M period is that much longer
+// than the served data's (normally 28 to 31 days). Funds without a price on
+// either date lose their 1M return. The changes are worked out again, as the
+// page does.
+export function withLongPeriod(previous, days = 40) {
+  const dates = previous.priceDates;
+  const end = Date.parse(`${dates.at(-1)}T00:00:00Z`);
+  const start = dates.findLastIndex((date) => end - Date.parse(`${date}T00:00:00Z`) >= days * 24 * 60 * 60 * 1000);
+  const isPrice = (value) => typeof value === "number" && value > 0;
+  const longer = {
+    ...previous,
+    funds: previous.funds.map((raw) => {
+      const first = raw.prices?.[start];
+      const last = raw.prices?.at(-1);
+      const r = isPrice(first) && isPrice(last) ? Math.round((last / first - 1) * 1e6) / 1e4 : null;
+      return { ...raw, returns: { ...raw.returns, "1m": r } };
+    }),
+  };
+  return { previous: longer, changes: membershipChanges(funds, classifyFunds(longer.funds)) };
 }
 
 // The data with its fetchedAt moved to 10:15 Istanbul time on `day`

@@ -1,10 +1,12 @@
-import { changesSummaryParts, classifyFunds, membershipChanges } from "./changes.js";
+import { changesSummaryParts, classifyFunds, membershipChanges, periodChangeText } from "./changes.js";
 import { COLUMNS, columnsFor, PHONE_QUERY } from "./columns.js";
 import { coverageText, dataCoverage, priceWindowText } from "./coverage.js";
 import { csvColumns, csvFileName, toCsv } from "./csv.js";
 import { emptyMessage, inView } from "./empty.js";
 import { RULES } from "./filter.js";
-import { isStale, pricesBehindText } from "./freshness.js";
+import { freshnessNotes } from "./freshness.js";
+import { isNewEdition, shouldRecheck } from "./refresh.js";
+import { returnPeriods, returnPeriodsText } from "./returnperiod.js";
 import { cappedText, ROW_LIMIT, showAllText, visibleRows } from "./rowlimit.js";
 import { ruleCounts, ruleCountsNote, ruleCountText } from "./rulecounts.js";
 import { formatSize } from "./size.js";
@@ -14,8 +16,18 @@ import { canSortBy, DEFAULT_STATE, parseState, serializeState } from "./urlstate
 // View, sort, search and filters start from the page URL, so links can be shared.
 const state = {
   funds: [],
-  // The data file's fetch time (ISO), which dates the CSV file name.
+  // The data file's fetch time (ISO), which dates the CSV file name and tells
+  // a re-check whether a newer edition is out.
   fetchedAt: null,
+  // What the warnings are worked out from, once the data has loaded: the
+  // summary's opening sentences and the last TEFAS price date.
+  freshness: null,
+  // The dates TEFAS's 1M and 3M returns cover (see returnperiod.js), once the
+  // data has loaded, for the rail and the change summary.
+  periods: null,
+  // When the page last loaded or checked data/funds.json (Date.now()), for
+  // the re-check throttle (see refresh.js).
+  lastCheck: null,
   // Codes of the funds that entered or left the passing list since the
   // previous update; empty until data/previous.json has loaded.
   entered: new Set(),
@@ -468,7 +480,17 @@ async function init() {
     });
   }
 
+  // A page left open for days (a phone keeps tabs alive) checks the edition
+  // again when it comes back into view, or back from the back/forward cache.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") recheck();
+  });
+  addEventListener("pageshow", (event) => {
+    if (event.persisted) recheck();
+  });
+
   try {
+    state.lastCheck = Date.now();
     const response = await fetch("data/funds.json", { cache: "no-cache" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
@@ -498,40 +520,24 @@ async function init() {
     const passing = state.funds.filter((f) => !f.reason).length;
     els.sticker.textContent = `${countFormat.format(passing)} funds pass`;
     const fetchedAt = formatFetchedAt(data.fetchedAt);
-    const stale = isStale(data.fetchedAt);
     els.updated.textContent = fetchedAt ? `Updated ${fetchedAt}` : "Update time unknown";
     els.updated.title = "Istanbul time";
     // Counted over every fund, so they don't follow the view, filters or search.
     const coverage = dataCoverage(data, state.funds);
     els.priceDates.textContent = priceWindowText(coverage.window);
     els.priceDates.title = "The first and last day with TEFAS prices in the data";
-    els.coverage.textContent = coverageText(coverage.counts);
+    // The dates TEFAS's 1M and 3M returns cover, worked out from the prices.
+    state.periods = returnPeriods(data.funds, data.priceDates);
+    els.coverage.textContent = `${returnPeriodsText(state.periods)} ${coverageText(coverage.counts)}`;
     els.coverage.hidden = false;
-    // Prices whose last date is two or more weekdays before the update.
-    const behind = pricesBehindText(data.fetchedAt, coverage.window?.last);
-    els.status.textContent =
-      `Every weekday morning around 10:15 Istanbul time, all ${countFormat.format(state.funds.length)} ` +
-      "funds traded on TEFAS are checked against six rules. " +
-      `${countFormat.format(passing)} pass all six and are listed above.` +
-      (stale ? " The latest daily update is missing, so these figures may be out of date." : "") +
-      (behind
-        ? " The latest TEFAS prices are older than this update, so the Sharpe ratios and price lines stop at an earlier day."
-        : "");
-    // A stale update and lagging prices are separate problems, so when both
-    // apply the warning says both, the stale one first.
-    const warnings = [];
-    if (stale) {
-      warnings.push(
-        fetchedAt
-          ? `Data may be out of date: last updated ${fetchedAt} Istanbul time. The daily update has not run since.`
-          : "Data may be out of date: the time of the last update is unknown.",
-      );
-    }
-    if (behind) warnings.push(behind);
-    if (warnings.length > 0) {
-      els.stale.textContent = warnings.join(" ");
-      els.stale.hidden = false;
-    }
+    state.freshness = {
+      summary:
+        `Every weekday morning around 10:15 Istanbul time, all ${countFormat.format(state.funds.length)} ` +
+        "funds traded on TEFAS are checked against six rules. " +
+        `${countFormat.format(passing)} pass all six and are listed above.`,
+      lastPriceDate: coverage.window?.last,
+    };
+    renderFreshness();
   } catch (error) {
     els.sticker.textContent = "No data";
     els.status.textContent = `Could not load fund data: ${error.message}`;
@@ -541,6 +547,49 @@ async function init() {
   renderRules();
   render();
   loadChanges();
+}
+
+// The summary under the table and the warning above it, for the time now:
+// a stale or late update and prices behind it (see freshnessNotes). Run at
+// load and on every re-check, so an open page turns late after 11:00 or stale
+// once a weekday goes by. Text that hasn't changed is left alone.
+function renderFreshness(now = new Date()) {
+  if (!state.freshness) return;
+  const { status, warning } = freshnessNotes(state.fetchedAt, state.freshness.lastPriceDate, now);
+  const text = state.freshness.summary + status;
+  if (els.status.textContent !== text) els.status.textContent = text;
+  if (warning && els.stale.textContent !== warning) els.stale.textContent = warning;
+  if (els.stale.hidden !== !warning) els.stale.hidden = !warning;
+}
+
+// Whether a re-check's request is still out, so a tab shown twice in a row
+// (visibilitychange and pageshow both fire on some restores) asks only once.
+let checking = false;
+
+// When the page comes back into view: works the warnings out again for the
+// time now, and at most every RECHECK_AFTER_MS fetches data/funds.json. A
+// newer edition reloads the page, which keeps the view, filters, search and
+// sort (they are in the URL) and loads it the usual way. The same edition, or
+// a failed request, leaves the table as it is.
+async function recheck() {
+  renderFreshness();
+  if (checking || !shouldRecheck(state.lastCheck, Date.now())) return;
+  checking = true;
+  state.lastCheck = Date.now();
+  try {
+    const response = await fetch("data/funds.json", { cache: "no-cache" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (isNewEdition(state.fetchedAt, data?.fetchedAt)) {
+      location.reload();
+      return;
+    }
+  } catch {
+    // Offline or a failed request: keep what is on screen.
+  } finally {
+    checking = false;
+  }
+  renderFreshness();
 }
 
 // A link in the changes summary to the funds that entered or left. A plain
@@ -571,6 +620,7 @@ function changeLink({ text, changed }) {
 async function loadChanges() {
   let changes;
   let previousFetchedAt;
+  let periodChange;
   try {
     const response = await fetch("data/previous.json", { cache: "no-cache" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -578,6 +628,13 @@ async function loadChanges() {
     if (!Array.isArray(previous?.funds)) throw new Error("no funds");
     changes = membershipChanges(state.funds, classifyFunds(previous.funds));
     previousFetchedAt = previous.fetchedAt;
+    // Whether TEFAS's 1M period is much shorter or longer than then, which
+    // moves funds across the 1M rule though their prices didn't.
+    periodChange = periodChangeText(
+      state.periods,
+      returnPeriods(previous.funds, previous.priceDates),
+      previousFetchedAt,
+    );
   } catch {
     if (state.changed) {
       state.changed = DEFAULT_STATE.changed;
@@ -593,6 +650,7 @@ async function loadChanges() {
     ...changesSummaryParts(changes, previousFetchedAt).map((part) =>
       typeof part === "string" ? part : changeLink(part),
     ),
+    ...(periodChange ? [` ${periodChange}`] : []),
   );
   els.changes.hidden = false;
   els.changeFilter.value = state.changed;

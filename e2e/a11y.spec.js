@@ -4,7 +4,18 @@
 // Run with: npm run test:e2e (or npx playwright test e2e/a11y.spec.js)
 import { test, expect } from "./fixtures.js";
 import AxeBuilder from "@axe-core/playwright";
-import { committedData, coverage, data, daysAfter, fetchedOn, formatCount, passing, previousData } from "./expected.js";
+import {
+  committedData,
+  coverage,
+  data,
+  daysAfter,
+  fetchedOn,
+  formatCount,
+  passing,
+  periods,
+  previousData,
+  withLongPeriod,
+} from "./expected.js";
 import { ROW_LIMIT } from "../site/rowlimit.js";
 import { withoutPassingFunds } from "../tests/fund-fixtures.mjs";
 
@@ -97,6 +108,18 @@ test.describe("axe finds no WCAG 2.1 A/AA violations", () => {
     await expectNoViolations(page);
   });
 
+  // With the summary's sentence on a 1M period much shorter than at the
+  // previous update (see withLongPeriod).
+  test("in the Passing view at 320 px, with the 1M period sentence", async ({ page }) => {
+    test.skip(!periods["1m"], "the served data's 1M period can't be dated");
+    const { previous } = withLongPeriod(previousData().previous);
+    await page.route("**/data/previous.json", (route) => route.fulfill({ json: previous }));
+    await page.setViewportSize({ width: 320, height: 640 });
+    await open(page);
+    await expect(page.locator("#changes")).toContainText("TEFAS's 1M returns now cover");
+    await expectNoViolations(page);
+  });
+
   // Phones lead with the code and the rule numbers (and the Reason in the
   // Excluded view), see columns.js.
   for (const view of ["passing", "excluded"]) {
@@ -153,6 +176,26 @@ test.describe("axe when the prices lag the update", () => {
     await expect(page.locator("#stale")).toContainText("TEFAS prices end on");
     await expectNoViolations(page);
   });
+});
+
+// Friday's edition seen on Monday at 11:05 Istanbul time, so the page says
+// today's update hasn't arrived (see isLate in freshness.js).
+test.describe("axe when today's update is late", () => {
+  let time = Date.parse(`${coverage.window.last}T00:00:00Z`);
+  while (new Date(time).getUTCDay() !== 5) time -= 24 * 60 * 60 * 1000;
+  const friday = new Date(time).toISOString().slice(0, 10);
+  const edition = fetchedOn(data, friday);
+  test.use({ fundsData: edition });
+
+  for (const width of [1280, 390, 320]) {
+    test(`finds no violations with the note shown at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.clock.setFixedTime(new Date(`${daysAfter(friday, 3)}T11:05:00+03:00`));
+      await open(page);
+      await expect(page.locator("#stale")).toContainText("Today's update hasn't arrived yet");
+      await expectNoViolations(page);
+    });
+  }
 });
 
 // The other checks serve data in which some funds always pass (see

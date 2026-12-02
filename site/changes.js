@@ -97,3 +97,34 @@ export function changesSummary(changes, previousFetchedAt) {
     .map((part) => (typeof part === "string" ? part : part.text))
     .join("");
 }
+
+// TEFAS's 1M period changes length when the earlier month's day falls on a
+// weekend or holiday (31 days on one day, 28 the next), and every fund's 1M
+// return with it. A 1-day change is normal calendar drift; 2 or more days
+// (about 0.2 points at 3% a month, the size of the 1M rule's margin) can
+// move funds across the rule though their prices didn't, so the summary says
+// so from this difference on.
+export const PERIOD_CHANGE_DAYS = 2;
+
+// "28 days", or with a word before the unit, "3 fewer days" or "1 more day".
+const days = (n, word = "") => `${countFormat.format(n)}${word ? ` ${word}` : ""} ${n === 1 ? "day" : "days"}`;
+
+// The sentence after the summary when TEFAS's 1M period is PERIOD_CHANGE_DAYS
+// or more days shorter or longer than at the previous update fetched at
+// previousFetchedAt, given both updates' returnPeriods (see returnperiod.js),
+// e.g. "TEFAS's 1M returns now cover 28 days against 31 on 27 Nov 2026, so
+// they span 3 fewer days." Null when either 1M period isn't dated or the
+// lengths differ by less than minDays.
+export function periodChangeText(currentPeriods, previousPeriods, previousFetchedAt, minDays = PERIOD_CHANGE_DAYS) {
+  const now = currentPeriods?.["1m"]?.days;
+  const before = previousPeriods?.["1m"]?.days;
+  if (!Number.isInteger(now) || !Number.isInteger(before)) return null;
+  const difference = now - before;
+  if (Math.abs(difference) < minDays) return null;
+  const date = previousDate(previousFetchedAt);
+  const then = date ? `on ${date}` : "at the previous update";
+  return (
+    `TEFAS's 1M returns now cover ${days(now)} against ${countFormat.format(before)} ${then}, ` +
+    `so they span ${days(Math.abs(difference), difference < 0 ? "fewer" : "more")}.`
+  );
+}

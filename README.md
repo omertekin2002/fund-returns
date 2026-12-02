@@ -7,9 +7,20 @@ and Sharpe ratio criteria. A GitHub Actions workflow refreshes the data every we
 job starts it, because GitHub starts its own scheduled runs hours late. The
 page shows the time the data was actually fetched, and shows a warning when a
 whole weekday has gone by without an update (see
-[`site/freshness.js`](site/freshness.js)). It also warns when the prices lag
+[`site/freshness.js`](site/freshness.js)). From 11:00 Istanbul time on a
+weekday, if the data is from an earlier day (but not that old), it says
+instead that today's update hasn't arrived yet and which update the figures
+are from, so a refused or missed morning update doesn't pass as today's.
+It also warns when the prices lag
 the update: the last TEFAS price date is two or more weekdays before the
 fetch day.
+A page left open (phones keep a tab for days and restore it without
+reloading) checks again when it comes back into view, or back from the
+back/forward cache: it works these warnings out again for the time now, and,
+at most every 10 minutes, fetches the data file again and reloads if a newer
+edition is out. The view, filters, search and sort are in the URL, so the
+reload keeps them. If the check fails, the table stays as it is (see
+[`site/refresh.js`](site/refresh.js)).
 The table can be narrowed to one fund type (umbrella) and one risk level
 (1–7, exactly that level; funds with no risk level only show without a risk
 filter). The Passing / Excluded / All counts follow these filters; the
@@ -132,23 +143,66 @@ longer in the data: OLD.".
   removed. Until `previous.json` has loaded, the table shows every fund and
   the change filter stays hidden.
 
+TEFAS's 1M returns don't cover the same number of days from one update to the
+next (see [Coverage](#coverage)), so funds can cross the 1M rule because the
+period got shorter or longer, not because their prices moved. When the 1M
+period is 2 or more days shorter or longer than at the previous update, the
+summary ends with a sentence saying so, e.g. "TEFAS's 1M returns now cover 28
+days against 31 on 27 Nov 2026, so they span 3 fewer days." The length moves
+by 1 day on many days as the calendar drifts, so the sentence would be noise
+then; 2 or more days (when the earlier month's day falls on a weekend) is
+about 0.2 points of a 3% month, the size of the 1M rule's margin. Both
+updates' periods are worked out the same way as in the panel below the table;
+when either can't be dated (or `previous.json` has no `priceDates`), there is
+no sentence. The 3M period is left out: its length only moves between 91 and
+92 days.
+
 ## Coverage
 
 Next to the update time, the banner names the price dates the data holds:
 the first and last day with TEFAS prices and how many there are, e.g.
 `Prices 12 May – 10 Nov 2026 (125 days)` (days without prices, such as
 holidays, are not counted). These are the days behind the Sharpe ratios; the
-4-week lines use the last four weeks of them. TEFAS gives no date for the period returns, so the page
-doesn't give one either. Without valid `priceDates` in the data file it says
-`Price dates unknown`.
+4-week lines use the last four weeks of them. Without valid `priceDates` in
+the data file it says `Price dates unknown`.
 
-Under the summary in the panel below the table, one sentence says how many
-funds have no 1M return (rule 1 excludes them), no Sharpe ratio (rule 6
-allows that) and no risk level, e.g. "Of 1,071 funds, 9 have no 1M return
+TEFAS gives no date for the period returns, but the 1M and 3M ones can be
+worked out from the prices. Under the summary in the panel below the table,
+one sentence names them, e.g. "TEFAS's 1M returns run 2 Nov – 30 Nov 2026 (28
+days) and its 3M returns 31 Aug – 30 Nov 2026. Longer periods carry no date."
+The 1M period's length
+changes from day to day (31 days on one day, 28 the next when the earlier
+month's day falls on a weekend), and with it every fund's 1M return, so a
+fund can leave the passing list though its price didn't fall. On such days
+the change summary says how much shorter or longer the period is than at
+the previous update (see
+[Changes since the last update](#changes-since-the-last-update)). The dates are
+worked out in the browser by [`site/returnperiod.js`](site/returnperiod.js):
+
+- A period ends on the last price date. For each fund with that return and a
+  price on the last date, the page finds the earlier price dates whose price
+  ratio matches the return within 0.01 percentage points (more for large
+  returns, in proportion to the gross return).
+- A fund that matches exactly one date votes for it. Flat-priced funds, such
+  as some money market funds, match several and don't vote.
+- The period is dated only when at least half the funds with that return
+  vote (and at least 3), and at least 95% of the voters name the same date.
+  On a normal day about 85–90% of funds vote and all of them agree.
+- Otherwise the period isn't dated: the page reads the dates from the data
+  rather than following TEFAS's calendar, so if TEFAS changes how it works
+  out its returns, the page says it can't date them instead of naming a
+  wrong date. When neither period can be dated, it says "TEFAS's period
+  returns carry no date.", and when one can, it names that one and says the
+  others carry no date.
+- 6M, 1Y, YTD, 3Y and 5Y aren't dated: they start at or before the first day
+  of the six-month price window.
+
+After it, a second sentence says how many funds have no 1M return (rule 1
+excludes them), no Sharpe ratio (rule 6 allows that) and no risk level, e.g. "Of 1,071 funds, 9 have no 1M return
 (rule 1 excludes them), 8 have no Sharpe ratio (rule 6 allows that) and 117
 have no risk level." A count of 0 is left out. The counts cover every fund in
-the data, whatever the view, filters or search. Both lines are worked out by
-[`site/coverage.js`](site/coverage.js).
+the data, whatever the view, filters or search. The banner line and the
+counts are worked out by [`site/coverage.js`](site/coverage.js).
 
 ## Fund size
 
@@ -281,7 +335,15 @@ The button is disabled until the data has loaded, and while no fund matches.
   history of every update; `previous.json` is the same content as an earlier
   `funds.json`, so git stores it only once), and
   deploys `site/` to GitHub Pages. cron-job.org starts it at 10:15 Istanbul
-  time on weekdays (see [Daily trigger](#daily-trigger-cron-joborg)). Its own
+  time on weekdays (see [Daily trigger](#daily-trigger-cron-joborg)). If that
+  run's fetch fails or is refused, it tries again 10 minutes after the failed
+  try ends, up to three tries in all, and starts no try after 10:45 Istanbul
+  time, so that a short TEFAS outage still gives the day its edition before
+  the page's 11:00 note ([`scripts/fetch_retry.py`](scripts/fetch_retry.py)
+  makes that decision and writes a line in the run's summary when a later try
+  succeeds or every try fails). Runs started by hand try again by the same
+  rule, so one started before 10:45 may wait up to about 20 minutes before it
+  fails; one started later tries once. Its own
   GitHub schedule (12:37 Istanbul time, Monday to Friday) is a fallback: it
   fetches that day's data if it isn't in the repository yet, usually a few
   hours late, and does nothing if it is in and the live site serves it. If
@@ -405,9 +467,14 @@ pause the cron-job.org job on purpose, close the issue by hand.
 
 [`scripts/fetch_funds.py`](scripts/fetch_funds.py) refuses a TEFAS response
 that looks wrong (see [How it works](#how-it-works)) and fails the run
-without writing anything, so the site keeps serving the last good edition. A
-failed 10:15 run alone doesn't raise an alert: the 12:37 fallback fetches
-again, and a short TEFAS outage usually ends by then. When the fallback's
+without writing anything, so the site keeps serving the last good edition.
+The 10:15 run then tries again 10 minutes later, up to three tries in all,
+none starting after 10:45 Istanbul time (see [How it works](#how-it-works));
+a later try that succeeds gives the day its edition as usual, and the run's
+summary quotes the first try's error. Only when every try fails is the day
+left to the 12:37 fallback, which GitHub usually starts hours late and which
+fetches once. A failed 10:15 run alone doesn't raise an alert: the fallback
+fetches again, and a TEFAS outage usually ends by then. When the fallback's
 fetch fails too, the day has no new edition, and the workflow's
 `update-alert` job opens an issue titled **⚠️ No fund data update on
 YYYY-MM-DD** with the label `update-failed`. It mentions the owner, quotes
@@ -500,13 +567,20 @@ restored from the URL, with unknown values ignored; that the banner's price date
 `coverage.js` works out from the data, don't change with the view, filters or
 search, say `Price dates unknown` without errors when `priceDates` is missing
 or malformed, and fit a 320 px screen; that the stale data
-warning appears only when the data is old, and that the warning names both
+warning appears only when the data is old; that the note saying today's
+update hasn't arrived shows on a weekday from 11:00 Istanbul time with the
+previous weekday's data (not at 10:59, at the weekend, on the data's own
+fetch day or together with the stale warning), comes before the prices
+warning when both apply and fits 320 px and 390 px screens; and that the warning names both
 dates when the last price date is two or more weekdays before the update (but
 not one), fits a 390 px screen and follows the stale warning when both apply;
 that a failed data request
 shows an error; and that the changes summary and the `NEW` / `LEFT` badges
 match what `changes.js` works out from a `previous.json` fixture with known
-changes (and from the committed one), fit a 320 px screen, and are left out
+changes (and from the committed one), end with the sentence on the 1M
+period when it is 2 or more days shorter than at the previous update (on a
+fixture whose previous 1M returns run over 40 days, and on the committed data
+when it calls for it) as text after the links, fit a 320 px screen, and are left out
 without errors when `previous.json` is missing or broken; that the change
 filter and the summary's links show exactly the funds that entered or left
 in the view that lists them (the filter combining with the other filters, the
@@ -535,10 +609,11 @@ rules that keep all content inside landmarks under one `<main>`, and expects
 no violations in the Passing, Excluded and All views at 1280 px (with the
 changes summary and badges, and in the Excluded and All views both with the
 Show all button and with every row), the Passing view and the All view with
-the Show all button at 320 px, the Passing and Excluded views at 390 px
+the Show all button at 320 px, the Passing view at 320 px with the summary's
+1M period sentence, the Passing and Excluded views at 390 px
 (in the phone column order), a search that
 matches nothing, filters and a search that leave no fund (with the button that
-clears them), stale data, prices that lag the update and a failed data
+clears them), stale data, a late update (at 1280, 390 and 320 px), prices that lag the update and a failed data
 request; and it tabs through
 every control on the page, with rows, with the Show all button and with the
 clear button showing, and

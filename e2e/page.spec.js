@@ -2,13 +2,20 @@
 import { test, expect } from "./fixtures.js";
 import { readFile } from "node:fs/promises";
 import { RULES } from "../site/filter.js";
-import { changesSummary, classifyFunds, membershipChanges } from "../site/changes.js";
-import { coverageText, priceWindowText } from "../site/coverage.js";
-import { istanbulDate, pricesBehindText } from "../site/freshness.js";
+import { changesSummaryParts, classifyFunds, membershipChanges } from "../site/changes.js";
+import { coverageText, dataCoverage, priceWindowText } from "../site/coverage.js";
+import { istanbulDate, lateText, pricesBehindText } from "../site/freshness.js";
 import { ROW_LIMIT } from "../site/rowlimit.js";
+import { returnPeriods, returnPeriodsText } from "../site/returnperiod.js";
 import { ruleCountsNote, ruleCountText } from "../site/rulecounts.js";
 import { formatSize } from "../site/size.js";
-import { withOnePassingFund, withoutPassingFunds, withoutSizes, withPassingFunds } from "../tests/fund-fixtures.mjs";
+import {
+  datedReturnsData,
+  withOnePassingFund,
+  withoutPassingFunds,
+  withoutSizes,
+  withPassingFunds,
+} from "../tests/fund-fixtures.mjs";
 import {
   committedData,
   committedPrevious,
@@ -16,6 +23,7 @@ import {
   data,
   daysAfter,
   excluded,
+  expectedSummary,
   fetchedOn,
   filtered,
   formatCount,
@@ -23,9 +31,11 @@ import {
   hasTrend,
   normalize,
   passing,
+  periods,
   previousData,
   ruleCounts,
   umbrellas,
+  withLongPeriod,
 } from "./expected.js";
 
 const rows = (page) => page.locator("#funds tbody tr");
@@ -1267,6 +1277,9 @@ test.describe("the table on laptop and desktop screens", () => {
 test.describe("price dates and coverage", () => {
   const priceDates = (page) => page.locator("#price-dates");
   const sentence = (page) => page.locator("#coverage");
+  // The rail's note: the period dates, then the counts.
+  const railText = (counts, dated = periods) => `${returnPeriodsText(dated)} ${coverageText(counts)}`;
+  const UNDATED = "TEFAS's period returns carry no date.";
   // A date as the page formats price dates, e.g. "30 Oct 2026".
   const fullDate = (day) =>
     new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", dateStyle: "medium" }).format(new Date(`${day}T00:00:00Z`));
@@ -1302,7 +1315,7 @@ test.describe("price dates and coverage", () => {
     };
     expect(coverage.counts).toEqual(counts);
     await expect(sentence(page)).toBeVisible();
-    await expect(sentence(page)).toHaveText(coverageText(counts));
+    await expect(sentence(page)).toHaveText(railText(counts));
     await expect(sentence(page)).toContainText(`Of ${formatCount(funds.length)} funds`);
     for (const [key, text] of [
       ["noMonthReturn", "no 1M return"],
@@ -1317,7 +1330,7 @@ test.describe("price dates and coverage", () => {
   test("the counts don't follow the view, the filters or the search", async ({ page }) => {
     await page.route("**/data/previous.json", (route) => route.fulfill({ json: previousData().previous }));
     await open(page);
-    const expected = coverageText(coverage.counts);
+    const expected = railText(coverage.counts);
     const banner = priceWindowText(coverage.window);
     await expect(sentence(page)).toHaveText(expected);
     await page.locator('[data-view="all"]').click();
@@ -1343,17 +1356,45 @@ test.describe("price dates and coverage", () => {
       await page.route("**/data/funds.json", (route) => route.fulfill({ json: copy }));
       await open(page);
       await expect(priceDates(page)).toHaveText("Price dates unknown");
-      await expect(sentence(page)).toHaveText(coverageText(coverage.counts));
+      // Without price dates, the period returns can't be dated either.
+      await expect(sentence(page)).toHaveText(`${UNDATED} ${coverageText(coverage.counts)}`);
       await expect(rows(page)).toHaveCount(passing.length);
       expect(errors).toEqual([]);
     });
   }
 
-  test("no text names a date for the period returns", async ({ page }) => {
+  test("the rail dates TEFAS's 1M and 3M returns from the committed prices", async ({ page }) => {
     await open(page);
-    const text = await page.locator("body").innerText();
-    expect(text).not.toMatch(/\bas of\b/i);
-    expect(text).not.toMatch(/returns? (on|at|from|to) \d/i);
+    const last = data.priceDates.at(-1);
+    expect(periods["1m"]?.end).toBe(last);
+    expect(periods["3m"]?.end).toBe(last);
+    await expect(sentence(page)).toHaveText(railText(coverage.counts));
+    await expect(sentence(page)).toContainText(`(${periods["1m"].days} days)`);
+    // The banner still names the price dates, not the period returns.
+    await expect(priceDates(page)).toHaveText(/^Prices /);
+  });
+
+  test("names the dates the returns were worked out over", async ({ page }) => {
+    const errors = collectErrors(page);
+    const dated = datedReturnsData();
+    await page.route("**/data/funds.json", (route) => route.fulfill({ json: dated }));
+    await page.goto("./");
+    const counts = dataCoverage(dated, classifyFunds(dated.funds)).counts;
+    await expect(sentence(page)).toHaveText(
+      "TEFAS's 1M returns run 2 Nov – 30 Nov 2026 (28 days) and its 3M returns 31 Aug – 30 Nov 2026. " +
+        `Longer periods carry no date. ${coverageText(counts)}`,
+    );
+    expect(errors).toEqual([]);
+  });
+
+  test("says the period returns carry no date when they match no single price date", async ({ page }) => {
+    const errors = collectErrors(page);
+    const undated = datedReturnsData(0.5);
+    await page.route("**/data/funds.json", (route) => route.fulfill({ json: undated }));
+    await page.goto("./");
+    const counts = dataCoverage(undated, classifyFunds(undated.funds)).counts;
+    await expect(sentence(page)).toHaveText(`${UNDATED} ${coverageText(counts)}`);
+    expect(errors).toEqual([]);
   });
 
   test("are left out when the data fails to load", async ({ page }) => {
@@ -1405,6 +1446,100 @@ test.describe("stale data warning", () => {
     await open(page);
     await expect(page.locator("#stale")).toBeVisible();
     await expect(page.locator("#stale")).toContainText("Data may be out of date");
+  });
+});
+
+// Today's update not in by 11:00 Istanbul on a weekday (see isLate in
+// freshness.js). The edition is fetched on the last Friday on or before the
+// data's last price date, so its prices are not behind it.
+test.describe("late update note", () => {
+  const lastPrice = coverage.window.last;
+  let time = Date.parse(`${lastPrice}T00:00:00Z`);
+  while (new Date(time).getUTCDay() !== 5) time -= 24 * 60 * 60 * 1000;
+  const friday = new Date(time).toISOString().slice(0, 10);
+  const edition = fetchedOn(data, friday);
+  // An instant given as a day and an Istanbul time, e.g. ("2026-11-30", "11:05").
+  const at = (day, local) => new Date(`${day}T${local}:00+03:00`);
+  const monday = daysAfter(friday, 3);
+  const openAt = async (page, now) => {
+    await page.clock.setFixedTime(now);
+    await open(page);
+    await expect(page.locator("#updated")).toContainText("Updated");
+  };
+  const statusLate = "Today's update hasn't arrived yet, so these figures are from an earlier day.";
+
+  test.describe("with Friday's edition", () => {
+    test.use({ fundsData: edition });
+
+    test("is shown on Monday at 11:05, naming the edition", async ({ page }) => {
+      await openAt(page, at(monday, "11:05"));
+      const stale = page.locator("#stale");
+      await expect(stale).toBeVisible();
+      await expect(stale).toHaveText(lateText(edition.fetchedAt, at(monday, "11:05")));
+      await expect(stale).toHaveText(/^Today's update hasn't arrived yet: it normally lands around 10:15 Istanbul time\. /);
+      await expect(stale).not.toContainText("Data may be out of date");
+      await expect(page.locator("#status")).toContainText(statusLate);
+      await expect(page.locator("#status")).not.toContainText("may be out of date");
+    });
+
+    for (const [name, now] of [
+      ["on Monday at 10:59", at(monday, "10:59")],
+      ["on Saturday", at(daysAfter(friday, 1), "11:05")],
+      ["on Sunday", at(daysAfter(friday, 2), "18:00")],
+      ["on its own fetch day at 10:20", at(friday, "10:20")],
+      ["on its own fetch day at 23:59", at(friday, "23:59")],
+    ]) {
+      test(`is hidden ${name}`, async ({ page }) => {
+        await openAt(page, now);
+        await expect(page.locator("#stale")).toBeHidden();
+        await expect(page.locator("#status")).not.toContainText("hasn't arrived");
+      });
+    }
+
+    for (const width of [320, 390]) {
+      test(`wraps inside a ${width} px screen`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 800 });
+        await openAt(page, at(monday, "11:05"));
+        const box = await page.locator("#stale").boundingBox();
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      });
+    }
+  });
+
+  test.describe("with Thursday's edition", () => {
+    const thursday = new Date(time - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    test.use({ fundsData: fetchedOn(data, thursday) });
+
+    test("is not shown with the stale warning on Monday: only the stale warning is", async ({ page }) => {
+      // Thursday's edition seen on Monday: Friday's update was missed.
+      await openAt(page, at(monday, "11:05"));
+      const stale = page.locator("#stale");
+      await expect(stale).toBeVisible();
+      await expect(stale).toContainText("Data may be out of date");
+      await expect(stale).not.toContainText("hasn't arrived");
+      await expect(page.locator("#status")).not.toContainText("hasn't arrived");
+    });
+  });
+
+  test.describe("when the prices lag too", () => {
+    // Fetched a week after the last price date, so the prices are behind it.
+    const fetchDay = daysAfter(lastPrice, 7);
+    const lagging = fetchedOn(data, fetchDay);
+    const now = at(daysAfter(fetchDay, 1, { weekdays: true }), "11:05");
+    test.use({ fundsData: lagging });
+
+    test("says both in one line, the late note first", async ({ page }) => {
+      await openAt(page, now);
+      const stale = page.locator("#stale");
+      await expect(stale).toBeVisible();
+      await expect(stale).toHaveText(
+        `${lateText(lagging.fetchedAt, now)} ${pricesBehindText(lagging.fetchedAt, lastPrice)}`,
+      );
+      await expect(page.locator("#status")).toContainText(statusLate);
+      await expect(page.locator("#status")).toContainText("older than this update");
+    });
   });
 });
 
@@ -1481,6 +1616,201 @@ test.describe("prices behind the update", () => {
   });
 });
 
+// A page left open comes back into view (see refresh.js): at most every 10
+// minutes it fetches data/funds.json again, reloads for a newer edition, and
+// otherwise works the warnings out again for the time now.
+test.describe("re-check when the page comes back into view", () => {
+  const lastPrice = coverage.window.last;
+  let time = Date.parse(`${lastPrice}T00:00:00Z`);
+  while (new Date(time).getUTCDay() !== 5) time -= 24 * 60 * 60 * 1000;
+  const friday = new Date(time).toISOString().slice(0, 10);
+  const monday = daysAfter(friday, 3);
+  const tuesday = daysAfter(friday, 4);
+  const fridayEdition = fetchedOn(data, friday);
+  const mondayEdition = fetchedOn(data, monday);
+  const at = (day, local) => new Date(`${day}T${local}:00+03:00`);
+  const updatedText = (fundsData) =>
+    `Updated ${new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/Istanbul",
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(fundsData.fetchedAt))}`;
+  const statusLate = "Today's update hasn't arrived yet, so these figures are from an earlier day.";
+
+  // Serves data/funds.json from `served` (an edition, or "error" for HTTP 500,
+  // or "offline" for a network error) and counts the requests for it.
+  async function serve(page) {
+    const server = { served: fridayEdition, requests: 0 };
+    await page.route("**/data/funds.json", (route) => {
+      server.requests += 1;
+      if (server.served === "error") return route.fulfill({ status: 500, body: "" });
+      if (server.served === "offline") return route.abort("internetdisconnected");
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify(server.served) });
+    });
+    return server;
+  }
+
+  // Opens the page on Friday at 10:20 with Friday's edition, and counts the
+  // page's loads so a test can tell whether it reloaded.
+  async function openOnFriday(page, search = "") {
+    const server = await serve(page);
+    const loads = { count: 0 };
+    page.on("load", () => {
+      loads.count += 1;
+    });
+    await page.clock.setFixedTime(at(friday, "10:20"));
+    await open(page, search);
+    await expect(page.locator("#updated")).toHaveText(updatedText(fridayEdition));
+    await expect(page.locator("#stale")).toBeHidden();
+    expect(server.requests).toBe(1);
+    return { server, loads };
+  }
+
+  // Hides the page and shows it again, as a phone does when the reader comes
+  // back to the tab; or, with "pageshow", restores it from the back/forward cache.
+  const comeBack = (page, how = "visibilitychange") =>
+    page.evaluate((how) => {
+      if (how === "pageshow") {
+        dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        return;
+      }
+      for (const visibility of ["hidden", "visible"]) {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+    }, how);
+
+  // Comes back and waits until the re-check's request has been answered (or
+  // has failed) and the page had time to act on it.
+  async function comeBackAndSettle(page, server, how) {
+    const before = server.requests;
+    await comeBack(page, how);
+    await expect.poll(() => server.requests).toBe(before + 1);
+    await page.waitForTimeout(300);
+  }
+
+  for (const how of ["visibilitychange", "pageshow"]) {
+    test(`a newer edition reloads the page after ${how}, keeping the URL's view, filters, search and sort`, async ({
+      page,
+    }) => {
+      const search = "?view=all&sort=sharpe&dir=asc&q=a&risk=4";
+      const { server, loads } = await openOnFriday(page, search);
+      await page.clock.setFixedTime(at(monday, "11:05"));
+      server.served = mondayEdition;
+      await Promise.all([page.waitForEvent("load"), comeBack(page, how)]);
+      await expect(page.locator("#updated")).toHaveText(updatedText(mondayEdition));
+      expect(loads.count).toBe(2);
+      expect(new URL(page.url()).search).toBe(search);
+      await expect(page.locator('[data-view="all"]')).toHaveAttribute("aria-pressed", "true");
+      await expect(page.locator("#search")).toHaveValue("a");
+      await expect(page.locator("#risk-filter")).toHaveValue("4");
+      await expect(header(page, "sharpe")).toHaveAttribute("aria-sort", "ascending");
+      // Monday's edition at 11:05 Monday is current.
+      await expect(page.locator("#stale")).toBeHidden();
+      await expect(page.locator("#status")).not.toContainText("hasn't arrived");
+    });
+  }
+
+  test("the same edition doesn't reload, and shows the late note after 11:00 on the next weekday", async ({ page }) => {
+    const { server, loads } = await openOnFriday(page);
+    await page.clock.setFixedTime(at(monday, "11:05"));
+    await comeBackAndSettle(page, server);
+    expect(loads.count).toBe(1);
+    const stale = page.locator("#stale");
+    await expect(stale).toBeVisible();
+    await expect(stale).toHaveText(lateText(fridayEdition.fetchedAt, at(monday, "11:05")));
+    await expect(page.locator("#status")).toContainText(statusLate);
+    await expect(page.locator("#status")).not.toContainText("may be out of date");
+    await expect(rows(page)).toHaveCount(passing.length);
+  });
+
+  test("the same edition a whole weekday later shows the stale warning instead of the late note", async ({ page }) => {
+    const { server, loads } = await openOnFriday(page);
+    await page.clock.setFixedTime(at(monday, "11:05"));
+    await comeBackAndSettle(page, server);
+    await expect(page.locator("#stale")).toContainText("hasn't arrived");
+    await page.clock.setFixedTime(at(tuesday, "11:05"));
+    await comeBackAndSettle(page, server);
+    expect(loads.count).toBe(1);
+    const stale = page.locator("#stale");
+    await expect(stale).toBeVisible();
+    await expect(stale).toHaveText(/^Data may be out of date: last updated .* Istanbul time\. The daily update has not run since\.$/);
+    await expect(stale).not.toContainText("hasn't arrived");
+    await expect(page.locator("#status")).toContainText("may be out of date");
+    await expect(page.locator("#status")).not.toContainText("hasn't arrived");
+  });
+
+  test("makes no request within 10 minutes of the last load or check", async ({ page }) => {
+    const { server } = await openOnFriday(page);
+    await page.clock.setFixedTime(at(friday, "10:29"));
+    await comeBack(page);
+    await page.waitForTimeout(300);
+    expect(server.requests).toBe(1);
+    // Ten minutes after the load: a check.
+    await page.clock.setFixedTime(at(friday, "10:30"));
+    await comeBackAndSettle(page, server);
+    expect(server.requests).toBe(2);
+    // Five minutes after that check: none.
+    await page.clock.setFixedTime(at(friday, "10:35"));
+    await comeBack(page);
+    await comeBack(page, "pageshow");
+    await page.waitForTimeout(300);
+    expect(server.requests).toBe(2);
+  });
+
+  test("a page shown without coming back from the cache makes no request", async ({ page }) => {
+    const { server } = await openOnFriday(page);
+    await page.clock.setFixedTime(at(monday, "11:05"));
+    await page.evaluate(() => dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false })));
+    await page.waitForTimeout(300);
+    expect(server.requests).toBe(1);
+  });
+
+  for (const failure of ["error", "offline"]) {
+    test(`a failed re-check (${failure}) keeps the table and still shows the late note`, async ({ page }) => {
+      const { server, loads } = await openOnFriday(page);
+      await page.clock.setFixedTime(at(monday, "11:05"));
+      server.served = failure;
+      await comeBackAndSettle(page, server);
+      expect(loads.count).toBe(1);
+      await expect(page.locator("#pass-sticker")).toHaveText(`${formatCount(passing.length)} funds pass`);
+      await expect(page.locator("#updated")).toHaveText(updatedText(fridayEdition));
+      await expect(rows(page)).toHaveCount(passing.length);
+      await expect(page.locator("#stale")).toHaveText(lateText(fridayEdition.fetchedAt, at(monday, "11:05")));
+      await expect(page.locator("#status")).toContainText(statusLate);
+      await expect(page.locator("#status")).not.toContainText("Could not load fund data");
+    });
+  }
+
+  test("an unchanged edition changes nothing on a 390 px screen", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    // Without previous.json, so the changes summary, which loads after the
+    // table, can't change the page while it is watched.
+    await page.route("**/data/previous.json", (route) => route.fulfill({ status: 404, body: "" }));
+    const { server, loads } = await openOnFriday(page, "?view=excluded");
+    await page.evaluate(() => {
+      window.mutations = 0;
+      const observer = new MutationObserver((records) => {
+        window.mutations += records.length;
+      });
+      for (const selector of ["#funds", "#stale", "#status", ".banner-side"]) {
+        observer.observe(document.querySelector(selector), {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          characterData: true,
+        });
+      }
+    });
+    await page.clock.setFixedTime(at(friday, "10:40"));
+    await comeBackAndSettle(page, server);
+    expect(loads.count).toBe(1);
+    expect(await page.evaluate(() => window.mutations)).toBe(0);
+    await expect(rows(page)).toHaveCount(Math.min(excluded.length, ROW_LIMIT));
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+});
+
 test("reports a failed data request", async ({ page }) => {
   await page.route("**/data/funds.json", (route) => route.fulfill({ status: 500, body: "" }));
   await page.goto("./");
@@ -1514,6 +1844,21 @@ test.describe("changes since the previous update", () => {
   // The codes of the table's rows, sorted as changes.js sorts them.
   const rowCodes = async (page) =>
     (await page.locator("#funds tbody td.col-code a").allTextContents()).sort((a, b) => a.localeCompare(b, "tr"));
+  // Opens the All view and expects the summary of `changes` since the
+  // previous update `previousData` (see expectedSummary) and one NEW badge per fund
+  // that entered and one LEFT badge per fund that left and is still in the
+  // data. It counts with every row shown: the All view lists only the first
+  // ROW_LIMIT rows at first, and the funds that left often rank below them.
+  async function expectSummaryAndBadges(page, changes, previousData) {
+    const listed = changes.left.filter((code) => !changes.gone.includes(code));
+    await open(page, "?view=all");
+    await expect(summary(page)).toHaveText(expectedSummary(data, previousData, changes));
+    await showEveryRow(page, funds.length);
+    await expect(badges(page, "NEW")).toHaveCount(changes.entered.length);
+    expect(await badgeCodes(page, "NEW")).toEqual(changes.entered);
+    await expect(badges(page, "LEFT")).toHaveCount(listed.length);
+    expect(await badgeCodes(page, "LEFT")).toEqual(listed);
+  }
   async function expectCounts(page, { passing, excluded }) {
     await expect(page.locator('[data-count="passing"]')).toHaveText(formatCount(passing));
     await expect(page.locator('[data-count="excluded"]')).toHaveText(formatCount(excluded));
@@ -1624,7 +1969,7 @@ test.describe("changes since the previous update", () => {
       await expectCounts(page, { passing: 0, excluded: stillListed.length });
       await expectGlobalSummary(page);
       // The summary still counts and lists every change, gone funds included.
-      await expect(summary(page)).toHaveText(changesSummary(changes, previous.fetchedAt));
+      await expect(summary(page)).toHaveText(expectedSummary(data, previous, changes));
       expect(params(page)).toEqual({ view: "excluded", changed: "left" });
       expect(errors).toEqual([]);
     });
@@ -1808,10 +2153,90 @@ test.describe("changes since the previous update", () => {
   test("the summary and badges match the committed previous update", async ({ page }) => {
     test.skip(!committedPrevious, "no data/previous.json committed yet");
     const committed = membershipChanges(funds, classifyFunds(committedPrevious.funds));
-    await open(page, "?view=all");
-    await expect(summary(page)).toHaveText(changesSummary(committed, committedPrevious.fetchedAt));
-    await expect(badges(page, "NEW")).toHaveCount(committed.entered.length);
-    await expect(badges(page, "LEFT")).toHaveCount(committed.left.length - committed.gone.length);
+    await expectSummaryAndBadges(page, committed, committedPrevious);
+  });
+
+  // The same check on a day when the funds that left rank past the All
+  // view's first ROW_LIMIT rows, whatever the committed data ranks them.
+  test.describe("with funds that left ranked past the first rows of the All view", () => {
+    const low = previousData({ leftLast: true });
+    const lowListed = low.changes.left.filter((code) => !low.changes.gone.includes(code));
+
+    test.beforeEach(async ({ page }) => {
+      await page.route("**/data/previous.json", (route) => route.fulfill({ json: low.previous }));
+    });
+
+    test("the fixture's funds that left are not among the first rows", async ({ page }) => {
+      expect(low.changes.left).toEqual(expect.arrayContaining(low.leftCodes));
+      expect(funds.length).toBeGreaterThan(ROW_LIMIT);
+      await open(page, "?view=all");
+      await expect(summary(page)).toBeVisible();
+      await expect(rows(page)).toHaveCount(ROW_LIMIT);
+      const firstRows = await rowCodes(page);
+      for (const code of lowListed) expect(firstRows, code).not.toContain(code);
+      await expect(badges(page, "LEFT")).toHaveCount(0);
+    });
+
+    test("the summary and badges count them once every row is shown", async ({ page }) => {
+      await expectSummaryAndBadges(page, low.changes, low.previous);
+    });
+  });
+
+  // A day when TEFAS's 1M period is much shorter than at the previous update
+  // (as when it went from 31 days to 28), whatever the committed data's
+  // periods are: the summary ends with a sentence saying so.
+  test.describe("with a much longer 1M period at the previous update", () => {
+    const long = withLongPeriod(previous);
+    const previousMonth = returnPeriods(long.previous.funds, long.previous.priceDates)["1m"];
+    const links = changesSummaryParts(long.changes, long.previous.fetchedAt).filter((part) => typeof part !== "string");
+
+    test.beforeEach(async ({ page }) => {
+      test.skip(!periods["1m"], "the served data's 1M period can't be dated");
+      await page.route("**/data/previous.json", (route) => route.fulfill({ json: long.previous }));
+    });
+
+    test("the fixture's previous 1M period is dated and at least 2 days longer", () => {
+      expect(previousMonth).not.toBeNull();
+      expect(previousMonth.days - periods["1m"].days).toBeGreaterThanOrEqual(2);
+    });
+
+    test("the summary ends with the period sentence, as plain text after the links", async ({ page }) => {
+      const errors = collectErrors(page);
+      const date = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Istanbul", dateStyle: "medium" }).format(
+        new Date(long.previous.fetchedAt),
+      );
+      const fewer = previousMonth.days - periods["1m"].days;
+      await open(page);
+      await expect(summary(page)).toHaveText(expectedSummary(data, long.previous, long.changes));
+      await expect(summary(page)).toHaveText(
+        new RegExp(
+          `\\. TEFAS's 1M returns now cover ${periods["1m"].days} days against ${previousMonth.days} on ${date}, ` +
+            `so they span ${fewer} fewer days\\.$`,
+        ),
+      );
+      // Only the counts are links; the sentence is text.
+      await expect(summary(page).locator("a")).toHaveCount(links.length);
+      await expect(summary(page).locator("a").last()).not.toContainText("TEFAS");
+      expect(errors).toEqual([]);
+    });
+
+    test("the summary's links still apply their filter", async ({ page }) => {
+      test.skip(links.length === 0, "no fund entered or left");
+      await open(page);
+      const link = links.at(-1);
+      await summary(page).getByRole("link", { name: link.text }).click();
+      await expect(changeFilter(page)).toHaveValue(link.changed);
+      expect(params(page).changed).toBe(link.changed);
+    });
+
+    test("the summary fits a 320 px screen", async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 800 });
+      await open(page);
+      await expect(summary(page)).toContainText("fewer days.");
+      const box = await summary(page).boundingBox();
+      expect(box.x + box.width).toBeLessThanOrEqual(320);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    });
   });
 
   test("without a previous update the page shows nothing about changes, without errors", async ({ page }) => {
@@ -2318,7 +2743,9 @@ test.describe("whatever the day's data", () => {
         // The committed previous update, compared with this data.
         if (committedPrevious) {
           const changes = membershipChanges(all, classifyFunds(committedPrevious.funds));
-          await expect(page.locator("#changes")).toHaveText(changesSummary(changes, committedPrevious.fetchedAt));
+          await expect(page.locator("#changes")).toHaveText(
+            expectedSummary(fundsData ?? committedData, committedPrevious, changes),
+          );
           await page.locator('[data-view="all"]').click();
           await showEveryRow(page, all.length);
           await expect(page.locator("#funds tbody td.col-code .badge", { hasText: "NEW" })).toHaveCount(
