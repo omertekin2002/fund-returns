@@ -30,6 +30,26 @@ DISPATCH_NOW = utc("2026-11-30T07:15:30")
 FALLBACK_NOW = utc("2026-11-30T09:37:00")
 # The same fallback started late, at 00:40 Tuesday Istanbul time.
 LATE_FALLBACK_NOW = utc("2026-11-30T21:40:00")
+# Tuesday 2026-12-01: the next day's 10:15 run and a manual run that evening.
+NEXT_DISPATCH_NOW = utc("2026-12-01T07:15:30")
+NEXT_MANUAL_NOW = utc("2026-12-01T18:00:00")
+
+BOT = {"login": "github-actions"}
+
+
+def opened_on(number, day):
+    """An open update-failed issue as update.yml lists it, opened for day."""
+    return {
+        "number": number,
+        "title": f"⚠️ No fund data update on {day}",
+        "body": f"@owner No new fund data was published on {day}.\n\n"
+        f"<!-- update-alert day={day} -->\n",
+        "comments": [],
+    }
+
+
+def comment(day, author=BOT):
+    return {"author": author, "body": f"... either.\n\n<!-- update-alert day={day} -->\n"}
 
 # The end of a real fetch_funds.py run refused by check_fund_count.
 TRACEBACK = """\
@@ -79,19 +99,68 @@ class DecideTest(unittest.TestCase):
             ("comment", 95),
         )
 
-    def test_failed_dispatch_run_alone_opens_nothing(self):
+    def test_failed_dispatch_run_opens_an_issue_for_its_day(self):
+        # Every 10:15 try failed: the owner hears it the same morning.
+        action, issue, day = update_alert.decide(
+            "workflow_dispatch", "", "failure", "skipped", [], DISPATCH_NOW
+        )
+        self.assertEqual((action, issue, day), ("open", None, date(2026, 11, 30)))
+
+    def test_same_days_failed_fallback_doesnt_post_again(self):
+        issues = [opened_on(95, "2026-11-30")]
+        for now in (FALLBACK_NOW, LATE_FALLBACK_NOW):
+            with self.subTest(now=now):
+                self.assertEqual(
+                    self.decide("schedule", "fetch", "failure", "skipped", issues, now=now),
+                    ("none", 95),
+                )
+
+    def test_later_days_failed_fallback_still_comments(self):
+        # Tuesday's fallback (12:37 Tuesday) with Monday's issue open.
         self.assertEqual(
-            self.decide("workflow_dispatch", "", "failure", "skipped", now=DISPATCH_NOW),
-            ("none", None),
+            self.decide(
+                "schedule", "fetch", "failure", "skipped", [opened_on(95, "2026-11-30")],
+                now=utc("2026-12-01T09:37:00"),
+            ),
+            ("comment", 95),
         )
 
-    def test_failed_dispatch_run_with_an_open_issue_leaves_it(self):
+    def test_later_days_failed_dispatch_run_comments(self):
+        self.assertEqual(
+            self.decide(
+                "workflow_dispatch", "", "failure", "skipped", [opened_on(95, "2026-11-30")],
+                now=NEXT_DISPATCH_NOW,
+            ),
+            ("comment", 95),
+        )
+
+    def test_second_failed_dispatch_run_on_the_same_day_doesnt_post(self):
+        issues = [opened_on(95, "2026-11-30")]
+        issues[0]["comments"].append(comment("2026-12-01"))
+        # Monday's issue was commented on by Tuesday's 10:15 run; a manual
+        # run on Tuesday evening and Tuesday's fallback stay quiet.
+        self.assertEqual(
+            self.decide(
+                "workflow_dispatch", "", "failure", "skipped", issues, now=NEXT_MANUAL_NOW
+            ),
+            ("none", 95),
+        )
+        self.assertEqual(
+            self.decide(
+                "schedule", "fetch", "failure", "skipped", issues,
+                now=utc("2026-12-01T09:37:00"),
+            ),
+            ("none", 95),
+        )
+
+    def test_failed_dispatch_run_with_an_untitled_issue_comments(self):
+        # An issue whose day can't be read reports no day: comment once more.
         self.assertEqual(
             self.decide(
                 "workflow_dispatch", "", "failure", "skipped", [{"number": 95}],
                 now=DISPATCH_NOW,
             ),
-            ("none", 95),
+            ("comment", 95),
         )
 
     def test_successful_fallback_after_a_failed_dispatch_opens_nothing(self):
@@ -151,6 +220,41 @@ class DecideTest(unittest.TestCase):
             "workflow_dispatch", "", "success", "success", [], DISPATCH_NOW
         )
         self.assertEqual(day, date(2026, 11, 30))
+
+
+class ReportedDaysTest(unittest.TestCase):
+    def test_title_body_and_bot_comments_count(self):
+        issue = opened_on(95, "2026-11-30")
+        issue["body"] = "no marker"
+        issue["comments"] = [comment("2026-12-01"), comment("2026-12-02", {"login": "github-actions[bot]"})]
+        self.assertEqual(
+            update_alert.reported_days([issue]), {"2026-11-30", "2026-12-01", "2026-12-02"}
+        )
+
+    def test_body_marker_counts_without_a_title(self):
+        issue = opened_on(95, "2026-11-30")
+        issue["title"] = "renamed by hand"
+        self.assertEqual(update_alert.reported_days([issue]), {"2026-11-30"})
+
+    def test_other_peoples_comments_dont_count(self):
+        issue = {"number": 95, "comments": [
+            comment("2026-12-01", {"login": "someone"}),
+            comment("2026-12-02", None),
+            "not a comment",
+        ]}
+        self.assertEqual(update_alert.reported_days([issue]), set())
+
+    def test_every_open_issue_counts(self):
+        self.assertEqual(
+            update_alert.reported_days([opened_on(95, "2026-11-30"), opened_on(99, "2026-12-01")]),
+            {"2026-11-30", "2026-12-01"},
+        )
+
+    def test_missing_fields(self):
+        self.assertEqual(
+            update_alert.reported_days([{"number": 95, "title": None, "body": None, "comments": None}]),
+            set(),
+        )
 
 
 class ErrorTextTest(unittest.TestCase):
@@ -262,9 +366,13 @@ class EditionTest(unittest.TestCase):
 
 
 class MessageTest(unittest.TestCase):
-    def message(self, action, error=ERROR_LINE, served="the data fetched at X", fallback="fetch"):
+    def message(
+        self, action, error=ERROR_LINE, served="the data fetched at X", fallback="fetch",
+        event="schedule",
+    ):
         return update_alert.message(
-            action, date(2026, 11, 30), error, served, OWNER, RUN_URL, README_URL, fallback
+            action, date(2026, 11, 30), error, served, OWNER, RUN_URL, README_URL, fallback,
+            event,
         )
 
     def test_new_issue_mentions_the_owner_and_quotes_the_error(self):
@@ -277,9 +385,52 @@ class MessageTest(unittest.TestCase):
         self.assertIn(RUN_URL, body)
 
     def test_owner_is_the_only_mention_outside_code(self):
-        body = self.message("open", error="ValueError: @attacker ``` @other")
-        outside = re.sub(r"(`{3,}).*?\1", "", body, flags=re.S)
-        self.assertEqual(re.findall(r"@\w[\w-]*", outside), [f"@{OWNER}"])
+        for event in ("schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                body = self.message("open", error="ValueError: @attacker ``` @other", event=event)
+                outside = re.sub(r"(`{3,}).*?\1", "", body, flags=re.S)
+                self.assertEqual(re.findall(r"@\w[\w-]*", outside), [f"@{OWNER}"])
+
+    def test_fallback_issue_says_the_fallback_failed(self):
+        body = self.message("open")
+        self.assertIn("The 12:37 fallback run fetched", body)
+        self.assertIn(f"Fallback run: {RUN_URL}", body)
+
+    def test_morning_issue_says_the_tries_failed_and_the_fallback_will_retry(self):
+        body = self.message("open", event="workflow_dispatch")
+        self.assertTrue(body.startswith(f"@{OWNER} "))
+        self.assertIn("Every try of the update run", body)
+        self.assertIn("10:15 run tries up to three times", body)
+        self.assertIn("12:37 fallback run", body)
+        self.assertIn("will try once more", body)
+        self.assertIn("closes this issue", body)
+        self.assertIn(f"```text\n{ERROR_LINE}\n```", body)
+        self.assertIn("still serves the data fetched at X", body)
+        self.assertIn(README_URL, body)
+        self.assertIn(f"Run: {RUN_URL}", body)
+        self.assertNotIn("Fallback run:", body)
+
+    def test_morning_comment_says_the_tries_failed(self):
+        body = self.message("comment", event="workflow_dispatch")
+        self.assertIn("2026-11-30 either", body)
+        self.assertIn("every try of the update run failed", body)
+        self.assertIn("will try once more", body)
+        self.assertIn(ERROR_LINE, body)
+        self.assertNotIn(f"@{OWNER}", body)
+
+    def test_reports_carry_the_days_marker(self):
+        for action in ("open", "comment"):
+            for event in ("schedule", "workflow_dispatch"):
+                with self.subTest(action=action, event=event):
+                    body = self.message(action, event=event)
+                    self.assertTrue(body.endswith("<!-- update-alert day=2026-11-30 -->\n"))
+                    self.assertEqual(
+                        update_alert.reported_days([{"number": 1, "body": body}]),
+                        {"2026-11-30"},
+                    )
+
+    def test_closing_comment_has_no_marker(self):
+        self.assertNotIn("update-alert day=", self.message("close"))
 
     def test_comment_has_the_day_the_error_and_the_run(self):
         body = self.message("comment")
@@ -363,12 +514,21 @@ class MainTest(unittest.TestCase):
         self.assertEqual(output, "action=close\nissue=95\nday=2026-12-01\n")
         self.assertIn("Closing", body)
 
+    def test_failed_dispatch_run_opens_the_morning_issue(self):
+        output, body = self.decide(
+            [], "--event", "workflow_dispatch", "--fetch", "failure", "--commit", "skipped",
+            "--error", ERROR_LINE, "--now", "2026-11-30T07:45:30Z",
+        )
+        self.assertEqual(output, "action=open\nissue=\nday=2026-11-30\n")
+        self.assertIn("Every try of the update run", body)
+        self.assertIn(ERROR_LINE, body)
+
     def test_nothing_to_do_writes_an_empty_message(self):
         output, body = self.decide(
-            [], "--event", "workflow_dispatch", "--fetch", "failure",
-            "--now", "2026-11-30T07:15:30Z",
+            [opened_on(95, "2026-11-30")], "--event", "schedule", "--fallback-action", "fetch",
+            "--fetch", "failure", "--now", "2026-11-30T15:00:00Z",
         )
-        self.assertEqual(output, "action=none\nissue=\nday=2026-11-30\n")
+        self.assertEqual(output, "action=none\nissue=95\nday=2026-11-30\n")
         self.assertEqual(body, "")
 
     def test_error_command_prints_the_github_output(self):
