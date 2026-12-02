@@ -269,12 +269,16 @@ jobs:
           gh issue comment "${{ steps.check.outputs.issue }}" --body-file "$RUNNER_TEMP/message.md"
           gh issue close "${{ steps.check.outputs.issue }}"
 
-  # On data runs, tell the owner when a day ends without new data: when the
-  # fallback's fetch fails too (usually fetch_funds.py refusing the TEFAS
-  # data), open an issue labelled update-failed that quotes the error, and
-  # close it once a run gets data in (see README, "When an update is
-  # refused"). Like trigger-check, it only reads build's results, so its
-  # failure never holds back the data update or the deploy.
+  # On data runs, tell the owner when a day's fetch fails (usually
+  # fetch_funds.py refusing the TEFAS data): the 10:15 run after its last try,
+  # or the fallback. The first failure of a day opens an issue labelled
+  # update-failed that quotes the error, or comments on the one already open;
+  # later failures of the same day (the fallback after the 10:15 run, a run
+  # started by hand) post nothing, since the issue's title and its posts'
+  # hidden day markers name the days already reported. A run that gets data
+  # in closes it (see README, "When an update is refused"). Like
+  # trigger-check, it only reads build's results, so its failure never holds
+  # back the data update or the deploy.
   update-alert:
     needs: build
     if: "!cancelled() && github.event_name != 'push'"
@@ -297,8 +301,9 @@ jobs:
           COMMIT: ${{ needs.build.outputs.commit }}
           ERROR: ${{ needs.build.outputs.error }}
         run: |
-          gh issue list --label "$LABEL" --state open --json number \
-            > "$RUNNER_TEMP/issues.json"
+          # Titles, bodies and comments say which days were already reported.
+          gh issue list --label "$LABEL" --state open \
+            --json number,title,body,comments > "$RUNNER_TEMP/issues.json"
           # The edition the site serves: the data file at the tip of the
           # branch, which build may have just committed.
           git fetch --quiet --depth=1 origin "$GITHUB_REF_NAME"
