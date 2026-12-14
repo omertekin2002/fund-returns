@@ -4,10 +4,12 @@
 scripts/fetch_funds.py refuses a TEFAS response that looks wrong (too few
 funds, a hole in the price window, a price day most funds are missing from,
 ...) before writing anything, so the site keeps serving the last good edition.
-The run then fails, and the 12:37 fallback usually fails the same way. This
-script tells the owner on GitHub: when the fallback's own fetch fails too, the
-day ends without an edition, and it opens an issue labelled `update-failed`
-that says why. The next data run that gets data in closes it.
+The 10:15 run tries the fetch up to three times until 10:45 (fetch_retry.py),
+so when every try has failed the outage has lasted about half an hour. This
+script tells the owner on GitHub the same morning: it opens an issue labelled
+`update-failed` that says why, and the 12:37 fallback (which GitHub usually
+starts in the evening) tries once more. The next data run that gets data in
+closes the issue.
 
 Usage:
   python3 scripts/update_alert.py error LOG
@@ -22,19 +24,28 @@ output for $GITHUB_OUTPUT (the last `SomeError: ...` line and any lines after
 it, cut short).
 
 `decide` takes the open issues (`gh issue list --label update-failed --state
-open --json number`), what the run did (the event, the fallback's action, the
-outcomes of the fetch and commit steps), the error from `error` and the data
-file at the tip of the branch (the edition the site serves). It prints
-`action=open|comment|close|none`, `issue=<number>` and `day=<YYYY-MM-DD>` lines
-for $GITHUB_OUTPUT and writes the issue body or comment to --message-file:
+open --json number,title,body,comments`), what the run did (the event, the
+fallback's action, the outcomes of the fetch and commit steps), the error from
+`error` and the data file at the tip of the branch (the edition the site
+serves). It prints `action=open|comment|close|none`, `issue=<number>` and
+`day=<YYYY-MM-DD>` lines for $GITHUB_OUTPUT and writes the issue body or
+comment to --message-file:
 
-- open: a scheduled fallback run fetched and the fetch failed, and no issue is
-  open. That was the day's second attempt, so the day has no edition.
-- comment: the same while an issue is already open (one comment per day).
+- open: a data run fetched and the fetch failed (a 10:15 or manual run after
+  its last try, or a scheduled fallback), and no issue is open.
+- comment: the same while an issue is already open, if no post on it reports
+  this run's day yet.
 - close: a data run fetched and committed, or the fallback found the day's
   edition committed (`skip` or `recover`), while an issue is open.
-- none: anything else. A failed 10:15 or manual run alone opens nothing, so a
-  short TEFAS outage that the fallback gets past makes no noise.
+- none: anything else, including a failed fetch on a day already reported (for
+  example the fallback after the same day's failed 10:15 run, or a second
+  manual run), so the owner gets at most one post per day.
+
+A day counts as reported when an open issue's body, or a comment on it by
+GitHub Actions, carries the hidden marker `<!-- update-alert day=YYYY-MM-DD
+-->` that every open and comment message ends with, or when an open issue's
+title names it (`... on YYYY-MM-DD`). Only GitHub Actions' comments count, so
+nobody else can silence a day by quoting the marker.
 
 The day of a fallback run is the day of its schedule (check_trigger.py's
 `trigger_day`), so a fallback that starts after midnight names the day before.
@@ -73,6 +84,13 @@ ERROR_LINE = re.compile(r"^[A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt)\b(?
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 NO_ERROR = "(The fetch step printed no error; see the run log.)"
+
+# The hidden line that marks a post as the report for its day (see above).
+MARKER = "<!-- update-alert day={day} -->"
+MARKER_DAY = re.compile(r"<!-- update-alert day=(\d{4}-\d{2}-\d{2}) -->")
+TITLE_DAY = re.compile(r"\bon (\d{4}-\d{2}-\d{2})\s*$")
+# How `gh` names the author of a comment posted with the workflow's token.
+BOT_LOGINS = {"github-actions", "github-actions[bot]", "app/github-actions"}
 
 
 def cut(text):
@@ -159,6 +177,27 @@ def run_day(event, now):
     return now.astimezone(ISTANBUL).date()
 
 
+def reported_days(open_issues):
+    """The ISO days the open issues already report (see the module docstring)."""
+    days = set()
+    for item in open_issues:
+        title = item.get("title")
+        if isinstance(title, str):
+            days.update(TITLE_DAY.findall(title))
+        texts = [item.get("body")]
+        for comment in item.get("comments") or []:
+            if not isinstance(comment, dict):
+                continue
+            author = comment.get("author")
+            login = author.get("login") if isinstance(author, dict) else None
+            if login in BOT_LOGINS:
+                texts.append(comment.get("body"))
+        for text in texts:
+            if isinstance(text, str):
+                days.update(MARKER_DAY.findall(text))
+    return days
+
+
 def decide(event, fallback_action, fetch, commit, open_issues, now):
     """Return (action, issue number or None, day).
 
@@ -170,12 +209,12 @@ def decide(event, fallback_action, fetch, commit, open_issues, now):
     data_run = event == "workflow_dispatch" or (
         event == "schedule" and fallback_action == "fetch"
     )
-    if (
-        event == "schedule"
-        and fallback_action == "fetch"
-        and fetch == "failure"
-    ):
-        return ("comment" if issue else "open"), issue, day
+    if data_run and fetch == "failure":
+        if issue is None:
+            return "open", None, day
+        if day.isoformat() in reported_days(open_issues):
+            return "none", issue, day
+        return "comment", issue, day
     got_data = (data_run and fetch == "success" and commit == "success") or (
         event == "schedule" and fallback_action in ("skip", "recover")
     )
@@ -184,17 +223,39 @@ def decide(event, fallback_action, fetch, commit, open_issues, now):
     return "none", issue, day
 
 
-def message(action, day, error, served, owner, run_url, readme_url, fallback_action=""):
+def message(
+    action, day, error, served, owner, run_url, readme_url, fallback_action="", event="schedule"
+):
     """The issue body (open) or comment (comment, close) for an action."""
     served = served or "the last edition (its data file couldn't be read)"
+    marker = MARKER.format(day=day.isoformat())
+    dispatch = event == "workflow_dispatch"
     if action == "open":
+        if dispatch:
+            what = (
+                "Every try of the update run to fetch the day's data from "
+                "TEFAS failed or was refused by `scripts/fetch_funds.py` (the "
+                "10:15 run tries up to three times, 10 minutes apart, until "
+                "10:45 Istanbul time), so nothing was written. "
+                f"The site still serves {served}.\n"
+                "\n"
+                "The day's 12:37 fallback run, which GitHub usually starts in "
+                "the evening, will try once more unless it has already run; "
+                "if it gets data in, it closes this issue."
+            )
+            run_label = "Run"
+        else:
+            what = (
+                "The 12:37 fallback run fetched the day's data from TEFAS and "
+                "`scripts/fetch_funds.py` failed or refused it, so nothing was "
+                "written, and the 10:15 run didn't publish the day's data "
+                f"either. The site still serves {served}."
+            )
+            run_label = "Fallback run"
         return (
             f"@{owner} No new fund data was published on {day}.\n"
             "\n"
-            "The 12:37 fallback run fetched the day's data from TEFAS and "
-            "`scripts/fetch_funds.py` failed or refused it, so nothing was "
-            "written, and the 10:15 run didn't publish the day's data either. "
-            f"The site still serves {served}.\n"
+            f"{what}\n"
             "\n"
             "The error:\n"
             "\n"
@@ -204,16 +265,31 @@ def message(action, day, error, served, owner, run_url, readme_url, fallback_act
             f"refused]({readme_url}). This issue closes itself after the next "
             "run that gets data in.\n"
             "\n"
-            f"Fallback run: {run_url}\n"
+            f"{run_label}: {run_url}\n"
+            "\n"
+            f"{marker}\n"
         )
     if action == "comment":
+        if dispatch:
+            what = (
+                f"No new fund data was published on {day} either: every try "
+                "of the update run failed. The day's 12:37 fallback will try "
+                f"once more unless it has already run. The site still serves "
+                f"{served}."
+            )
+        else:
+            what = (
+                f"No new fund data was published on {day} either. The site "
+                f"still serves {served}."
+            )
         return (
-            f"No new fund data was published on {day} either. The site still "
-            f"serves {served}.\n"
+            f"{what}\n"
             "\n"
             f"{fenced(error)}\n"
             "\n"
-            f"Fallback run: {run_url}\n"
+            f"{'Run' if dispatch else 'Fallback run'}: {run_url}\n"
+            "\n"
+            f"{marker}\n"
         )
     if action == "close":
         if fallback_action in ("skip", "recover"):
@@ -276,6 +352,7 @@ def main(argv=None):
                 args.run_url,
                 args.readme_url,
                 args.fallback_action,
+                args.event,
             )
         )
     print(f"action={action}")

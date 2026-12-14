@@ -327,8 +327,8 @@ The button is disabled until the data has loaded, and while no fund matches.
   (an equal one, on a holiday or a second run, is fine), or one that came
   back only partly: a price date with prices for under 80% of the funds
   priced anywhere in the window (every date in the committed editions had at
-  least 95%). The limits are constants at the top of the script. When the
-  fallback run's fetch fails too, an issue says why (see
+  least 95%). The limits are constants at the top of the script. When
+  every try of the 10:15 run fails, an issue says why that morning (see
   [When an update is refused](#when-an-update-is-refused)).
 - [`.github/workflows/update.yml`](.github/workflows/update.yml) runs the
   script, commits the new data file and `previous.json` together (giving a
@@ -359,9 +359,10 @@ The button is disabled until the data has loaded, and while no fund matches.
   [`scripts/fallback_action.py`](scripts/fallback_action.py) makes that
   decision. If cron-job.org didn't start a run that day, the
   fallback also opens an issue labelled `trigger-missed` that mentions the
-  owner (see [Daily trigger](#daily-trigger-cron-joborg)). If the
-  fallback's fetch fails as well, so the day has no new data, it opens an
-  issue labelled `update-failed` that quotes the error (see
+  owner (see [Daily trigger](#daily-trigger-cron-joborg)). When a day's
+  fetch fails (every try of the 10:15 run, or the fallback's when the 10:15
+  run didn't fail first), the workflow opens an issue labelled
+  `update-failed` that quotes the error, at most one post per day (see
   [When an update is refused](#when-an-update-is-refused)). Pushes to `main`
   redeploy the site without fetching, after its `tests` job (the three jobs
   from `test.yml`) passes. You can also run it by hand from the Actions tab
@@ -459,8 +460,8 @@ When the issue appears:
 
 The issue closes itself on the next weekday the trigger starts a run. A
 dispatch run whose fetch failed (for example TEFAS was down) still counts as
-a working trigger; if the fallback's fetch fails too, the day gets its own
-issue (see [When an update is refused](#when-an-update-is-refused)). If you
+a working trigger; the failed fetch gets its own issue (see
+[When an update is refused](#when-an-update-is-refused)). If you
 pause the cron-job.org job on purpose, close the issue by hand.
 
 ### When an update is refused
@@ -471,18 +472,24 @@ without writing anything, so the site keeps serving the last good edition.
 The 10:15 run then tries again 10 minutes later, up to three tries in all,
 none starting after 10:45 Istanbul time (see [How it works](#how-it-works));
 a later try that succeeds gives the day its edition as usual, and the run's
-summary quotes the first try's error. Only when every try fails is the day
-left to the 12:37 fallback, which GitHub usually starts hours late and which
-fetches once. A failed 10:15 run alone doesn't raise an alert: the fallback
-fetches again, and a TEFAS outage usually ends by then. When the fallback's
-fetch fails too, the day has no new edition, and the workflow's
-`update-alert` job opens an issue titled **⚠️ No fund data update on
+summary quotes the first try's error. When every try fails, the outage has
+lasted about half an hour, so the workflow's `update-alert` job tells the
+owner that morning: it opens an issue titled **⚠️ No fund data update on
 YYYY-MM-DD** with the label `update-failed`. It mentions the owner, quotes
-the error from the fetch (for example `ValueError: TEFAS returned 150
-funds, ...`), names the edition the site still serves and links the
-fallback run. A fallback that GitHub starts after midnight names the day it
-was scheduled for. On later days without data it comments on that issue
-instead of opening a new one. The decision is made by
+the error from the last try (for example `ValueError: TEFAS returned 150
+funds, ...`), names the edition the site still serves, links the run and
+says that the 12:37 fallback, which GitHub usually starts hours late and
+which fetches once, will try again. If the fallback gets data in, it closes
+the issue; if its fetch fails too, it posts nothing more, because the day is
+already reported. A day the 10:15 run didn't fail (for example the trigger
+didn't start it) is reported by the fallback when its fetch fails, in the
+same way. A fallback that GitHub starts after midnight names the day it was
+scheduled for. On later days without data the first failed run comments on
+the open issue instead of opening a new one, so the owner gets at most one
+post per day; a second failed run on the same day, for example one started
+by hand, stays quiet. The issue's title and a hidden
+`<!-- update-alert day=YYYY-MM-DD -->` line at the end of each of its posts
+record which days were reported. The decision is made by
 [`scripts/update_alert.py`](scripts/update_alert.py).
 
 When the issue appears, read the error. A TEFAS error or timeout usually
